@@ -161,6 +161,49 @@ select.field { appearance: none; -webkit-appearance: none; }
 .sv-q { padding:10px 14px; position:relative; } .sv-q + .sv-q::before { content:""; position:absolute; top:0; left:14px; right:0; border-top:.5px solid var(--line); }
 .sv-q .sv-l { font-size:14px; margin-bottom:6px; } .sv-q .seg { flex-wrap:wrap; }
 .script { font-size:14px; color:var(--muted); padding:12px 14px; white-space:pre-line; }
+
+/* Dashboard (always dark sci-fi mission-control; rest of app unchanged) */
+.dash-tabs { display:flex; gap:8px; padding:10px 0 2px; }
+.dash-tab { flex:1; padding:9px 6px; border-radius:10px; border:1px solid rgba(34,211,238,.35); background:rgba(8,20,35,.55); color:#7dd3fc; font-weight:600; font-size:14px; letter-spacing:.03em; }
+.dash-tab.on { background:linear-gradient(180deg,#0e7490,#155e75); color:#fff; box-shadow:0 0 12px rgba(34,211,238,.45); border-color:transparent; }
+.dash { background:#050b14; color:#e2e8f0; border-radius:16px; padding:14px; margin:12px 0 20px; box-shadow:0 0 0 1px rgba(34,211,238,.25), 0 0 24px rgba(34,211,238,.12); }
+.dash-kicker { font-size:11px; letter-spacing:.2em; text-transform:uppercase; color:#22d3ee; font-weight:700; }
+.dash-date { font-size:12px; color:#94a3b8; }
+.dash-big { font-size:54px; font-weight:800; line-height:1; color:#fff; font-variant-numeric:tabular-nums; }
+.dash-big-label { font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:#94a3b8; margin-top:4px; }
+.dash-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:12px; }
+.dash-tile { background:rgba(15,23,42,.9); border:1px solid rgba(34,211,238,.22); border-radius:12px; padding:10px 6px; text-align:center; }
+.dash-tile b { display:block; font-size:26px; color:#fff; font-variant-numeric:tabular-nums; }
+.dash-tile span { font-size:10px; color:#94a3b8; text-transform:uppercase; letter-spacing:.06em; }
+.dash-panel { background:rgba(15,23,42,.9); border:1px solid rgba(34,211,238,.18); border-radius:14px; padding:12px; margin-top:10px; }
+.dash-panel h3 { font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:#67e8f9; margin:0 0 10px; }
+.dash-panel p { font-size:13px; color:#94a3b8; margin:0; }
+.dash-ringwrap { display:flex; gap:16px; align-items:center; }
+.dash-ringwrap .dash-ring-num { font-size:30px; font-weight:800; color:#fff; }
+.dash-ringwrap .dash-ring-sub { font-size:12px; color:#94a3b8; }
+.dash-bar-row { display:grid; grid-template-columns:52px 1fr 34px; align-items:center; gap:8px; padding:5px 0; font-size:13px; }
+.dash-bar-row span { color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.dash-bar-row b { text-align:right; color:#fff; font-variant-numeric:tabular-nums; }
+.dash-track { height:10px; border-radius:5px; background:rgba(148,163,184,.18); overflow:hidden; }
+.dash-track i { display:block; height:100%; background:linear-gradient(90deg,#22d3ee,#2dd4bf); border-radius:5px; }
+.dash-stack { display:flex; height:12px; border-radius:6px; overflow:hidden; background:rgba(148,163,184,.18); }
+.dash-stack i { display:block; height:100%; }
+.dash-stack-row { display:grid; grid-template-columns:110px 1fr 40px; align-items:center; gap:8px; padding:6px 0; font-size:13px; }
+.dash-stack-row span { color:#cbd5e1; }
+.dash-stack-row b { text-align:right; color:#fff; font-variant-numeric:tabular-nums; }
+.dash-legend { display:flex; gap:12px; flex-wrap:wrap; font-size:11px; color:#94a3b8; padding-top:8px; }
+.dash-legend i { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px; }
+.dash .group { background:transparent; }
+.dash .row { background:rgba(30,41,59,.75); border-radius:10px; margin-bottom:6px; color:#e2e8f0; }
+.dash .row + .row::before { display:none; }
+.dash .row-title { color:#f1f5f9; }
+.dash .row-sub { color:#94a3b8; }
+.dash-actions { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; }
+.dash-act { background:rgba(8,47,73,.7); border:1px solid rgba(34,211,238,.3); color:#a5f3fc; border-radius:12px; padding:12px 8px; font-weight:600; font-size:14px; text-align:center; }
+.dash-act:active { opacity:.7; }
+.dash-empty { text-align:center; padding:8px 0 2px; }
+.dash-empty .btn { background:#0891b2; }
+.dash-empty .btn.ghost { background:rgba(15,23,42,.9); color:#67e8f9; border:1px solid rgba(34,211,238,.3); }
 </style>
 </head>
 <body>
@@ -170,17 +213,21 @@ select.field { appearance: none; -webkit-appearance: none; }
   <header>
     <div class="wrap">
       <div class="top">
-        <div><h1>Directory</h1><div class="sub" id="subtitle"></div></div>
+        <div><h1 id="pageTitle">Dashboard</h1><div class="sub" id="subtitle"></div></div>
         <div class="icons">
           <button class="icon-btn" id="moreBtn" aria-label="More"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
           <button class="icon-btn primary" id="addBtn" aria-label="Add person"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
         </div>
       </div>
-      <label class="search">
+      <div class="dash-tabs" id="tabBar">
+        <button class="dash-tab on" data-dtab="dash">Dashboard</button>
+        <button class="dash-tab" data-dtab="dir">Directory</button>
+      </div>
+      <label class="search" id="searchWrap">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         <input id="search" type="search" placeholder="Search" autocomplete="off">
       </label>
-      <div class="bar">
+      <div class="bar" id="filterBar">
         <select class="pill" id="chapterFilter"></select>
         <select class="pill" id="sortSel">
           <option value="name_asc">Name</option>
@@ -211,6 +258,7 @@ select.field { appearance: none; -webkit-appearance: none; }
     </div>
   </header>
   <main class="wrap">
+    <div id="dash"></div>
     <div id="list"></div>
   </main>
 </div>
@@ -360,7 +408,7 @@ const IC = {
 };
 
 let profiles = [], parsed = [], photoTarget = null, toastT;
-const S = { work: "", filter: "all", chapter: "all", sort: "name_asc", search: "", limit: 60, view: null };
+const S = { work: "", filter: "all", chapter: "all", sort: "name_asc", search: "", limit: 60, view: null, tab: "dash" };
 const M = { nm: false, aux: "Ansarullah", amila: false, sub: "", namaz: "", comm: "", fin: "", kids: [], photo: "" };
 
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2600); }
@@ -457,6 +505,16 @@ function row(p) {
 function render() {
   const total = profiles.length, nCh = chapters().length;
   $("subtitle").textContent = total ? `${total.toLocaleString()} members${nCh ? ` · ${nCh} halqa${nCh > 1 ? "s" : ""}` : ""}` : "";
+  const isDash = S.tab === "dash";
+  $("pageTitle").textContent = isDash ? "Dashboard" : "Directory";
+  document.querySelectorAll("[data-dtab]").forEach(b => b.classList.toggle("on", b.dataset.dtab === S.tab));
+  $("searchWrap").classList.toggle("hidden", isDash);
+  $("filterBar").classList.toggle("hidden", isDash);
+  $("chips").classList.toggle("hidden", isDash);
+  $("workChips").classList.toggle("hidden", isDash || S.filter !== "inshallah");
+  $("list").classList.toggle("hidden", isDash);
+  $("dash").classList.toggle("hidden", !isDash);
+  if (isDash) { renderDash(); return; }
   if (!total) {
     $("list").innerHTML = `<div class="empty"><h3>No members yet</h3><p>Import your Tajnid list or add someone.</p><div style="height:20px"></div>
       <button class="btn" data-go="import">Import members</button><div style="height:10px"></div><button class="btn ghost" data-go="add">Add a person</button></div>`;
@@ -472,13 +530,85 @@ function render() {
   if (!list.length) html = `<div class="empty"><h3>No matches</h3><p>Try a different search or filter.</p></div>`;
   $("list").innerHTML = html;
 }
+
+// ---------- Dashboard (home view; live data only) ----------
+function renderDash() {
+  const n = profiles.length, m = today().slice(0, 7);
+  const c30 = profiles.filter(p => { const d = daysSince(p.lastContact); return d !== null && d <= 30; }).length;
+  const never = profiles.filter(p => !p.lastContact).length;
+  const pct = n ? Math.round(c30 / n * 100) : 0;
+  const kids = profiles.filter(isKid), surveyed = kids.filter(k => k.survey);
+  const svPct = kids.length ? Math.round(surveyed.length / kids.length * 100) : 0;
+  const TB = tabStore();
+  const tbMonth = TB.filter(x => inMonth(x.date, m)).length;
+  const baitMonth = TB.filter(x => x.bait && inMonth(x.baitDate, m)).length;
+  const attn = profiles.filter(p => needsWork(p) || hardship(p)).sort((a, b) => (daysSince(b.lastContact) ?? 1e9) - (daysSince(a.lastContact) ?? 1e9)).slice(0, 5);
+  const months = [...Array(6)].map((_, i) => { const d = new Date(); d.setDate(15); d.setMonth(d.getMonth() - 5 + i); return d.toISOString().slice(0, 7); });
+  const monthly = months.map(mm => [new Date(mm + "-15").toLocaleDateString(undefined, { month: "short" }), new Set(profiles.filter(p => (p.log || []).some(x => inMonth(x.d, mm) && CONTACT.has(x.t))).map(p => p.id)).size]);
+  const maxM = Math.max(1, ...monthly.map(x => x[1]));
+  const chs = chapters();
+  const byCh = chs.map(c => { const g = profiles.filter(p => p.chapter === c); const k = g.filter(p => { const d = daysSince(p.lastContact); return d !== null && d <= 30; }).length; return [c, g.length ? Math.round(k / g.length * 100) : 0]; });
+  const ring = (v, size = 120) => { const r = 52, C = 2 * Math.PI * r, off = C * (1 - Math.max(0, Math.min(100, v)) / 100);
+    return `<svg width="${size}" height="${size}" viewBox="0 0 120 120"><circle cx="60" cy="60" r="${r}" fill="none" stroke="rgba(148,163,184,.2)" stroke-width="10"/><circle cx="60" cy="60" r="${r}" fill="none" stroke="#22d3ee" stroke-width="10" stroke-linecap="round" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" transform="rotate(-90 60 60)"/><text x="60" y="66" text-anchor="middle" fill="#fff" font-size="26" font-weight="800">${v}%</text></svg>`; };
+  const stackRow = key => { const c = { M: 0, A: 0, I: 0, U: 0 }; profiles.forEach(p => c[RCODE[p[RF[key]]] || "U"]++);
+    const col = { M: "#34d399", A: "#fbbf24", I: "#f87171", U: "rgba(148,163,184,.35)" };
+    return `<div class="dash-stack-row"><span>${{ sub: "Chanda", namaz: "Namaz", comm: "Communication" }[key]}</span><div class="dash-stack">${["M", "A", "I", "U"].map(k => `<i style="width:${n ? c[k] / n * 100 : 0}%;background:${col[k]}"></i>`).join("")}</div><b>${n ? Math.round((c.M + c.A) / n * 100) : 0}%</b></div>`; };
+  const kpi = (v, l) => `<div class="dash-tile"><b>${v}</b><span>${l}</span></div>`;
+  const dateStr = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  $("dash").innerHTML = `<div class="dash">
+    <div class="dash-kicker">Tajnid Command</div>
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:10px;margin-top:6px">
+      <div><div class="dash-big">${n.toLocaleString()}</div><div class="dash-big-label">Members</div></div>
+      <div class="dash-date">${esc(dateStr)}</div>
+    </div>
+    <div class="dash-panel"><h3>Contact · last 30 days</h3>
+      <div class="dash-ringwrap">${ring(pct)}<div><div class="dash-ring-num">${c30} / ${n}</div><div class="dash-ring-sub">people contacted<br>in the last 30 days</div></div></div>
+    </div>
+    <div class="dash-grid">
+      ${kpi(n, "Members")}${kpi(c30, "Contacted 30d")}${kpi(never, "Never contacted")}
+      ${kpi(profiles.filter(needsWork).length, "Work on")}${kpi(profiles.filter(hardship).length, "Needs help")}${kpi(profiles.filter(p => p.nauMubai).length, "Nau Mubai")}
+    </div>
+    <div class="dash-grid" style="grid-template-columns:repeat(2,1fr)">
+      ${kpi(tbMonth, "Tabligh · this month")}${kpi(baitMonth, "Bai'ats · this month")}
+    </div>
+    <div class="dash-panel"><h3>Contacted per month</h3>
+      ${monthly.map(([l, v]) => `<div class="dash-bar-row"><span>${esc(l)}</span><div class="dash-track"><i style="width:${v / maxM * 100}%"></i></div><b>${v}</b></div>`).join("")}
+    </div>
+    <div class="dash-panel"><h3>Marks</h3>
+      ${stackRow("sub")}${stackRow("namaz")}${stackRow("comm")}
+      <div class="dash-legend"><span><i style="background:#34d399"></i>Masha'Allah</span><span><i style="background:#fbbf24"></i>Alhamdulillah</span><span><i style="background:#f87171"></i>Insha'Allah</span><span><i style="background:rgba(148,163,184,.5)"></i>Not rated</span></div>
+    </div>
+    ${byCh.length ? `<div class="dash-panel"><h3>Contacted 30d · by Halqa</h3>
+      ${byCh.map(([c, v]) => `<div class="dash-bar-row"><span>${esc(c)}</span><div class="dash-track"><i style="width:${v}%"></i></div><b>${v}%</b></div>`).join("")}
+    </div>` : ""}
+    <div class="dash-panel"><h3>Needs attention</h3>
+      ${attn.length ? `<div class="group list">${attn.map(row).join("")}</div>` : `<p>No one flagged.</p>`}
+    </div>
+    <div class="dash-panel"><h3>Atfal survey</h3>
+      <div class="dash-ringwrap">${ring(svPct, 96)}<div><div class="dash-ring-num">${surveyed.length} / ${kids.length}</div><div class="dash-ring-sub">Atfal &amp; Nasirat<br>surveyed</div></div></div>
+    </div>
+    <div class="dash-panel"><h3>Quick actions</h3>
+      <div class="dash-actions">
+        <button class="dash-act" data-dash="add">+ Add person</button>
+        <button class="dash-act" data-dash="import">Import</button>
+        <button class="dash-act" data-dash="bcast">Message a group</button>
+        <button class="dash-act" data-dash="report">Monthly report</button>
+        <button class="dash-act" data-dash="stats">Analysis</button>
+        <button class="dash-act" data-dash="tab">Tabligh contacts</button>
+        <button class="dash-act" data-dash="backup">Backup</button>
+      </div>
+    </div>
+    ${!n ? `<div class="dash-panel dash-empty"><p style="margin-bottom:10px">No members yet — import your Tajnid list or add someone.</p>
+      <button class="btn" data-dash="import">Import members</button><div style="height:10px"></div><button class="btn ghost" data-dash="add">Add a person</button></div>` : ""}
+  </div>`;
+}
 function refresh() { fillChapterSelects(); render(); if (S.view && byId(S.view)) renderView(); }
 
 // ---------- Sheets ----------
 const stack = [];
 function openSheet(id) { const s = $(id); if (!s.classList.contains("open")) { s.classList.add("open"); stack.push(id); s.style.zIndex = 50 + stack.length; } document.body.style.overflow = "hidden"; }
 function closeSheet(id = stack[stack.length - 1]) {
-  if (!id) return; $(id).classList.remove("open"); stack.splice(stack.indexOf(id), 1);
+  if (!id || stack.indexOf(id) === -1) return; $(id).classList.remove("open"); stack.splice(stack.indexOf(id), 1);
   if (id === "viewSheet") S.view = null;
   if (!stack.length) document.body.style.overflow = "";
 }
@@ -1026,6 +1156,18 @@ document.addEventListener("DOMContentLoaded", () => {
   let st; $("search").addEventListener("input", e => { clearTimeout(st); st = setTimeout(() => { S.search = e.target.value.toLowerCase().trim(); S.limit = 60; render(); }, 120); });
   $("chapterFilter").onchange = e => { S.chapter = e.target.value; S.limit = 60; render(); };
   $("sortSel").onchange = e => { S.sort = e.target.value; S.limit = 60; render(); };
+  document.querySelectorAll("[data-dtab]").forEach(b => b.onclick = () => { S.tab = b.dataset.dtab; render(); });
+  $("dash").addEventListener("click", e => {
+    const b = e.target.closest("[data-dash]"); if (!b) return;
+    const a = b.dataset.dash;
+    if (a === "add") $("addBtn").click();
+    else if (a === "import") $("openImport").click();
+    else if (a === "bcast") $("openBcast").click();
+    else if (a === "report") $("openReportM").click();
+    else if (a === "stats") $("openStats").click();
+    else if (a === "tab") $("openTab").click();
+    else if (a === "backup") $("openBackup").click();
+  });
   $("chips").addEventListener("click", e => {
     const c = e.target.closest(".pill"); if (!c) return;
     document.querySelectorAll("#chips .pill").forEach(x => x.classList.toggle("on", x === c));
