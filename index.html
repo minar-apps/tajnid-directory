@@ -204,6 +204,10 @@ select.field { appearance: none; -webkit-appearance: none; }
 .dash-empty { text-align:center; padding:8px 0 2px; }
 .dash-empty .btn { background:#0891b2; }
 .dash-empty .btn.ghost { background:rgba(15,23,42,.9); color:#67e8f9; border:1px solid rgba(34,211,238,.3); }
+.dash-sheet { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:10px; padding:10px 12px; border:1px solid rgba(34,211,238,.3); border-radius:12px; background:rgba(8,47,73,.55); }
+.dash-sheet .gs-text { flex:1; min-width:160px; color:#a5f3fc; font-size:13px; }
+.dash-sheet .dash-act { flex:0 0 auto; padding:8px 12px; }
+<script src="https://accounts.google.com/gsi/client" async defer></script>
 </style>
 </head>
 <body>
@@ -329,6 +333,12 @@ select.field { appearance: none; -webkit-appearance: none; }
       <button class="row" id="openReport"><span class="row-main">Print / PDF report</span><span class="row-sub">Current list</span></button>
       <button class="row" id="openBackup"><span class="row-main">Backup &amp; restore</span><span class="row-sub" id="backupHint"></span></button>
     </div>
+    <div style="height:14px"></div><div class="group">
+      <div class="row"><div class="row-main"><div class="row-title">Google Sheets</div><div class="row-sub" id="gsStatusMore">Signed out — data stays only on this phone.</div></div></div>
+      <button class="row" id="gsSignInBtn"><span class="row-main">Sign in with Google</span><span class="row-sub">Sync to your private sheet</span></button>
+      <button class="row hidden" id="gsSyncNowBtn"><span class="row-main">Sync now</span><span class="row-sub">Upload this phone's data to the sheet</span></button>
+      <button class="row hidden" id="gsSignOutBtn"><span class="row-main">Sign out of Google</span><span class="row-sub" id="gsEmailMore"></span></button>
+    </div>
     <p class="small muted" style="padding:14px 4px 0">Install: open in Safari, then Share → Add to Home Screen. Your data stays only on this phone.</p>
   </div>
 </div></div>
@@ -391,6 +401,132 @@ const RI = "Inshā’Allāh", RA = "Alḥamdulillāh", RM = "Māshā’Allāh", 
 const RCODE = { [RI]: "I", [RA]: "A", [RM]: "M" };
 const RF = { sub: "subRating", namaz: "namazRating", comm: "commRating" };
 const KEY = "community_profiles_v4", BKEY = "tajnid_last_backup";
+
+// ---------- Google Sheets live data (private; token in memory only) ----------
+// Sign-in uses Google Identity Services with the OAuth client below. The
+// client ID is not a secret. The access token is kept in memory only — never
+// in localStorage — so signing out (or closing the app) ends the session.
+// Signed out, the app works exactly as before: localStorage only.
+// Rollback: delete this block and the gs* UI below to return to local-only.
+const GOOGLE_CLIENT_ID = "795354813447-3q8c168kcg0i6r8cvjt2ioh7911ibgci.apps.googleusercontent.com";
+const SHEET_ID = "1-yhtBb5ErHSsUO3babVsBcJX5QHiZdtPW87KAumwpq4";
+const GOOGLE_SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
+const MEMBER_COLS = ["id","name","role","phone","homePhone","address","memberId","wasiyyat","familyId","chapter","auxiliary","isAmila","nauMubai","subRating","namazRating","commRating","financialStatus","lastContact","twh","dynamics","extraNotes","outreach","avatar","log_json","children_json","survey_json","parentId"];
+const TABLIGH_COLS = ["id","name","phone","date","type","where","bait","baitDate","notes","pid","log_json"];
+const MEMBER_RANGE = "Members!A2:AA", TABLIGH_RANGE = "Tabligh!A2:K";
+let gToken = null, gEmail = "", gSyncState = "local"; // local | loading | syncing | synced | error
+let gTokenClient = null, gSyncTimer = null, gSyncInFlight = false, gSyncQueued = false;
+let gSuppressLoad = false; // true while a 401 refresh is fetching a new token (don't reload from Sheet then)
+const gsBool = v => v === "TRUE" || v === true || v === "true";
+const gsJson = (v, fb) => { try { const x = JSON.parse(v || ""); return x ?? fb; } catch { return fb; } };
+const gsStr = v => v == null ? "" : String(v);
+function rowToProfile(r) {
+  const o = {}; MEMBER_COLS.forEach((k, i) => o[k] = gsStr(r[i]));
+  return { id: o.id || uid(), name: o.name, role: o.role, phone: o.phone, homePhone: o.homePhone, address: o.address, memberId: o.memberId, wasiyyat: o.wasiyyat, familyId: o.familyId, chapter: o.chapter, auxiliary: o.auxiliary || "Ansarullah", isAmila: gsBool(o.isAmila), nauMubai: gsBool(o.nauMubai), subRating: o.subRating, namazRating: o.namazRating, commRating: o.commRating, financialStatus: o.financialStatus, lastContact: o.lastContact, twh: o.twh, dynamics: o.dynamics, extraNotes: o.extraNotes, outreach: o.outreach, avatar: o.avatar, log: gsJson(o.log_json, []), children: gsJson(o.children_json, []), parentId: o.parentId, ...(Object.keys(gsJson(o.survey_json, {})).length ? { survey: gsJson(o.survey_json, {}) } : {}) };
+}
+function profileToRow(p) {
+  return [p.id, p.name, p.role, p.phone, p.homePhone, p.address, p.memberId, p.wasiyyat, p.familyId, p.chapter, p.auxiliary, p.isAmila ? "TRUE" : "FALSE", p.nauMubai ? "TRUE" : "FALSE", p.subRating, p.namazRating, p.commRating, p.financialStatus, p.lastContact, p.twh || "", p.dynamics, p.extraNotes, p.outreach, p.avatar || "", JSON.stringify(p.log || []), JSON.stringify(p.children || []), JSON.stringify(p.survey || {}), p.parentId || ""];
+}
+function rowToTabligh(r) {
+  const o = {}; TABLIGH_COLS.forEach((k, i) => o[k] = gsStr(r[i]));
+  return { id: o.id || ("t_" + Date.now().toString(36)), name: o.name, phone: o.phone, date: o.date, type: o.type || "new", where: o.where, bait: gsBool(o.bait), baitDate: o.baitDate, notes: o.notes, pid: o.pid, log: gsJson(o.log_json, []) };
+}
+function tablighToRow(x) {
+  return [x.id, x.name, x.phone || "", x.date || "", x.type || "new", x.where || "", x.bait ? "TRUE" : "FALSE", x.baitDate || "", x.notes || "", x.pid || "", JSON.stringify(x.log || [])];
+}
+function sheetStatusText() {
+  if (gSyncState === "loading") return "Google Sheets · Loading from your sheet…";
+  if (gSyncState === "syncing") return "Google Sheets · Syncing…";
+  if (gSyncState === "synced") return "Google Sheets · Synced" + (gEmail ? " as " + gEmail : "");
+  if (gSyncState === "error") return "Google Sheets · Sync failed — using this phone's data.";
+  return "Google Sheets · Signed out — data stays only on this phone.";
+}
+function sheetStatusHtml() {
+  const signedIn = !!gToken;
+  return `<div class="dash-sheet"><span class="gs-text">${esc(sheetStatusText())}</span>` +
+    (signedIn
+      ? `<button class="dash-act" data-dash="gssync">Sync now</button><button class="dash-act" data-dash="gsignout">Sign out</button>`
+      : `<button class="dash-act" data-dash="gsignin">Sign in with Google</button>`) + `</div>`;
+}
+function updateSheetStatusUI() {
+  const m = $("gsStatusMore"); if (m) m.textContent = sheetStatusText();
+  const em = $("gsEmailMore"); if (em) em.textContent = gEmail || "";
+  const si = $("gsSignInBtn"); if (si) si.classList.toggle("hidden", !!gToken);
+  const so = $("gsSignOutBtn"); if (so) so.classList.toggle("hidden", !gToken);
+  const sn = $("gsSyncNowBtn"); if (sn) sn.classList.toggle("hidden", !gToken);
+}
+function setSyncStatus(st) { gSyncState = st; updateSheetStatusUI(); if (S.tab === "dash" && $("dash")) render(); }
+async function gApi(path, opts = {}, retried = false) {
+  if (!gToken) throw new Error("not signed in");
+  const res = await fetch("https://sheets.googleapis.com/v4/spreadsheets/" + SHEET_ID + path, { ...opts, headers: { Authorization: "Bearer " + gToken, "Content-Type": "application/json", ...(opts.headers || {}) } });
+  if (res.status === 401 && !retried) { // token expired: ask for a fresh one silently, then retry once
+    const oldTok = gToken; gSuppressLoad = true; gToken = null;
+    gTokenClient.requestAccessToken({ prompt: "" });
+    await new Promise(res2 => { const t0 = Date.now(); const iv = setInterval(() => { if ((gToken && gToken !== oldTok) || Date.now() - t0 > 10000) { clearInterval(iv); gSuppressLoad = false; res2(); } }, 200); });
+    if (!gToken) throw new Error("Sheets API 401");
+    return gApi(path, opts, true);
+  }
+  if (!res.ok) throw new Error("Sheets API " + res.status);
+  return res.json();
+}
+async function sheetGet(range) { const d = await gApi("/values/" + encodeURIComponent(range)); return d.values || []; }
+async function sheetWrite(range, values) {
+  await gApi("/values/" + encodeURIComponent(range) + ":clear", { method: "POST", body: "{}" });
+  if (!values.length) return;
+  await gApi("/values/" + encodeURIComponent(range) + "?valueInputOption=RAW", { method: "PUT", body: JSON.stringify({ range, majorDimension: "ROWS", values }) });
+}
+async function loadFromSheet() {
+  if (!gToken) return;
+  setSyncStatus("loading");
+  try {
+    const [mRows, tRows] = await Promise.all([sheetGet(MEMBER_RANGE), sheetGet(TABLIGH_RANGE)]);
+    if (!mRows.length && !tRows.length) { // fresh empty sheet: keep this phone's data and push it up instead of wiping it
+      setSyncStatus("synced"); scheduleSync(0); refresh(); backupInfo(); return;
+    }
+    profiles = mRows.filter(r => r && r[1]).map(rowToProfile);
+    migrateKids();
+    try { localStorage.setItem(KEY, JSON.stringify(profiles)); } catch {}
+    try { localStorage.setItem(TBKEY, JSON.stringify(tRows.map(rowToTabligh))); } catch {}
+    setSyncStatus("synced"); refresh(); backupInfo();
+    toast("Loaded " + profiles.length + " members from Google Sheets");
+  } catch (e) { setSyncStatus("error"); toast("Could not load from Google Sheets — using this phone's data."); }
+}
+async function syncToSheet() {
+  if (!gToken) return;
+  if (gSyncInFlight) { gSyncQueued = true; return; }
+  gSyncInFlight = true; setSyncStatus("syncing");
+  try {
+    await sheetWrite(MEMBER_RANGE, profiles.map(profileToRow));
+    await sheetWrite(TABLIGH_RANGE, tabStore().map(tablighToRow));
+    setSyncStatus("synced");
+  } catch (e) { setSyncStatus("error"); toast("Google Sheets sync failed — your data is still saved on this phone."); }
+  finally { gSyncInFlight = false; if (gSyncQueued) { gSyncQueued = false; scheduleSync(0); } }
+}
+function scheduleSync(ms = 1000) { if (!gToken) return; clearTimeout(gSyncTimer); gSyncTimer = setTimeout(syncToSheet, ms); }
+async function fetchGoogleEmail() {
+  try { const r = await fetch("https://openidconnect.googleapis.com/v1/userinfo", { headers: { Authorization: "Bearer " + gToken } }); if (r.ok) { const d = await r.json(); gEmail = d.email || ""; } } catch {}
+}
+function ensureTokenClient() {
+  if (gTokenClient) return;
+  gTokenClient = google.accounts.oauth2.initTokenClient({ client_id: GOOGLE_CLIENT_ID,
+    scope: GOOGLE_SHEETS_SCOPE + " openid email",
+    callback: async resp => {
+      if (resp && resp.access_token) { gToken = resp.access_token; await fetchGoogleEmail(); if (!gSuppressLoad) await loadFromSheet(); }
+      else { setSyncStatus("error"); toast("Google sign-in did not complete."); }
+    } });
+}
+async function signInGoogle() {
+  try { if (!window.google || !google.accounts || !google.accounts.oauth2) await loadScript("https://accounts.google.com/gsi/client"); }
+  catch { toast("Could not load Google sign-in. Check your connection and try again."); return; }
+  if (!window.google || !google.accounts || !google.accounts.oauth2) { toast("Google sign-in is not available on this page."); return; }
+  ensureTokenClient();
+  gTokenClient.requestAccessToken({ prompt: "" });
+}
+function signOutGoogle() {
+  const t = gToken; gToken = null; gEmail = ""; gTokenClient = null;
+  try { if (t && window.google && google.accounts && google.accounts.oauth2) google.accounts.oauth2.revoke(t, () => {}); } catch {}
+  setSyncStatus("local"); toast("Signed out of Google — data stays on this phone.");
+}
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const initials = n => (n || "?").split(/\s+/).filter(w => /^\p{L}/u.test(w)).slice(0, 2).map(w => w[0]).join("").toUpperCase() || "?";
@@ -416,7 +552,7 @@ function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add
 // ---------- Storage ----------
 function load() { try { profiles = JSON.parse(localStorage.getItem(KEY) || "[]"); } catch { profiles = []; } migrateKids(); }
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(profiles)); return true; }
+  try { localStorage.setItem(KEY, JSON.stringify(profiles)); scheduleSync(); return true; }
   catch { toast("Phone storage is full. Save a backup, then remove some photos."); return false; }
 }
 const byId = id => profiles.find(p => p.id === id);
@@ -557,6 +693,7 @@ function renderDash() {
   const dateStr = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
   $("dash").innerHTML = `<div class="dash">
     <div class="dash-kicker">Tajnid Command</div>
+    ${sheetStatusHtml()}
     <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:10px;margin-top:6px">
       <div><div class="dash-big">${n.toLocaleString()}</div><div class="dash-big-label">Members</div></div>
       <div class="dash-date">${esc(dateStr)}</div>
@@ -1084,7 +1221,7 @@ function renderBcast() {
 // ---------- Tabligh contacts (separate list) ----------
 const TBKEY = "tajnid_tabligh";
 const tabStore = () => { try { return JSON.parse(localStorage.getItem(TBKEY) || "[]"); } catch { return []; } };
-const tabSave = l => localStorage.setItem(TBKEY, JSON.stringify(l));
+const tabSave = l => { localStorage.setItem(TBKEY, JSON.stringify(l)); scheduleSync(); };
 let TBE = null;   // id being edited/viewed, "new" for a new one
 function renderTab() {
   const L = tabStore();
@@ -1138,7 +1275,10 @@ function openPick(p, kind) {
 document.addEventListener("DOMContentLoaded", () => {
   load();
   document.querySelectorAll('[data-group="sub"],[data-group="namaz"],[data-group="comm"]').forEach(g => g.innerHTML = RATINGS.map(r => `<button data-v="${r}">${r}</button>`).join(""));
-  refresh(); backupInfo();
+  refresh(); backupInfo(); updateSheetStatusUI();
+  $("gsSignInBtn").onclick = () => { closeSheet("moreSheet"); signInGoogle(); };
+  $("gsSignOutBtn").onclick = () => { closeSheet("moreSheet"); signOutGoogle(); };
+  $("gsSyncNowBtn").onclick = () => { closeSheet("moreSheet"); syncToSheet(); };
   navigator.storage?.persist?.();
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
   const lb = daysSince(localStorage.getItem(BKEY));
@@ -1167,6 +1307,9 @@ document.addEventListener("DOMContentLoaded", () => {
     else if (a === "stats") $("openStats").click();
     else if (a === "tab") $("openTab").click();
     else if (a === "backup") $("openBackup").click();
+    else if (a === "gsignin") signInGoogle();
+    else if (a === "gsignout") signOutGoogle();
+    else if (a === "gssync") syncToSheet();
   });
   $("chips").addEventListener("click", e => {
     const c = e.target.closest(".pill"); if (!c) return;
