@@ -139,6 +139,12 @@ select.field { appearance: none; -webkit-appearance: none; }
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom) + 24px); z-index: 70; background: var(--text); color: var(--bg);
   padding: 10px 18px; border-radius: 20px; font-size: 14px; font-weight: 500; opacity: 0; pointer-events: none; transition: opacity .25s; max-width: 90vw; text-align: center; }
 .toast.show { opacity: .95; }
+.gs-conflict { position: fixed; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom) + 76px); z-index: 80; background: #1e293b; color: #f1f5f9; border: 1px solid #f59e0b; border-radius: 14px; padding: 12px 14px; box-shadow: 0 8px 30px rgba(0,0,0,.5); }
+.gs-conflict b { display: block; font-size: 15px; margin-bottom: 3px; }
+.gs-conflict span { display: block; font-size: 13px; color: #cbd5e1; line-height: 1.4; }
+.gs-conflict-btns { display: flex; gap: 8px; margin-top: 10px; }
+.gs-conflict-btns button { flex: 1; padding: 9px 6px; border-radius: 10px; font-size: 14px; font-weight: 600; background: #0e7490; color: #fff; }
+.gs-conflict-btns button:last-child { background: #334155; }
 
 #print { display: none; }
 @media print { #app, .sheet, .toast { display: none !important; } #print { display: block; color: #000; font: 12px/1.5 system-ui, sans-serif; padding: 12px; } }
@@ -337,6 +343,7 @@ select.field { appearance: none; -webkit-appearance: none; }
       <div class="row"><div class="row-main"><div class="row-title">Google Sheets</div><div class="row-sub" id="gsStatusMore">Signed out — data stays only on this phone.</div></div></div>
       <button class="row" id="gsSignInBtn"><span class="row-main">Sign in with Google</span><span class="row-sub">Sync to your private sheet</span></button>
       <button class="row hidden" id="gsSyncNowBtn"><span class="row-main">Sync now</span><span class="row-sub">Upload this phone's data to the sheet</span></button>
+      <button class="row hidden" id="gsReloadBtn"><span class="row-main">Reload from sheet</span><span class="row-sub">Download the sheet's data to this phone</span></button>
       <button class="row hidden" id="gsSignOutBtn"><span class="row-main">Sign out of Google</span><span class="row-sub" id="gsEmailMore"></span></button>
     </div>
     <p class="small muted" style="padding:14px 4px 0">Install: open in Safari, then Share → Add to Home Screen. Your data stays only on this phone.</p>
@@ -394,6 +401,7 @@ select.field { appearance: none; -webkit-appearance: none; }
 <div class="sheet small" id="pickSheet"><div class="scrim"></div><div class="panel">
   <div class="nav"><span style="min-width:64px"></span><b>Choose message</b><button class="r" data-close>Cancel</button></div>
   <div class="body" id="pickBody"></div></div></div>
+<div class="gs-conflict hidden" id="gsConflict"><b>Your sheet changed</b><span>Someone edited the sheet since this phone last synced. Reload from the sheet, or keep this phone's data (this overwrites the sheet)?</span><div class="gs-conflict-btns"><button id="gsConflictReload">Reload from sheet</button><button id="gsConflictKeep">Keep this phone's data</button></div></div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -414,11 +422,23 @@ const GOOGLE_CLIENT_ID = "795354813447-3q8c168kcg0i6r8cvjt2ioh7911ibgci.apps.goo
 const SHEET_ID = "1-yhtBb5ErHSsUO3babVsBcJX5QHiZdtPW87KAumwpq4";
 const GOOGLE_SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
 const GSKEY = "tajnid_google_session"; // {token, email, expires_at}
+const GSHASHKEY = "tajnid_last_sheet_hash"; // {sheet, local, at} — hashes only, never member data
+const GSLASTSYNCKEY = "tajnid_last_sync_at"; // ms timestamp of the last successful sync
 const MEMBER_COLS = ["id","name","role","phone","homePhone","address","memberId","wasiyyat","familyId","chapter","auxiliary","isAmila","nauMubai","subRating","namazRating","commRating","financialStatus","lastContact","twh","dynamics","extraNotes","outreach","avatar","log_json","children_json","survey_json","parentId"];
 const TABLIGH_COLS = ["id","name","phone","date","type","where","bait","baitDate","notes","pid","log_json"];
 const MEMBER_RANGE = "Members!A2:AA", TABLIGH_RANGE = "Tabligh!A2:K";
 let gToken = null, gEmail = "", gSyncState = "local"; // local | loading | syncing | synced | error
 let gTokenClient = null, gSyncTimer = null, gSyncInFlight = false, gSyncQueued = false;
+let gPollTimer = null, gConflictShown = false;
+let gLastSheetHash = null, gLastLocalHash = null, gLastSyncAt = 0; // hashes of the last synced sheet rows / phone rows
+// Small non-cryptographic hash (djb2) — only used to notice that rows changed, never to protect data.
+const gsHash = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0; return h.toString(16); };
+const gsSheetHash = (mRows, tRows) => gsHash(JSON.stringify([mRows, tRows]));
+const gsLocalHash = () => { try { return gsHash(JSON.stringify([profiles.map(profileToRow), tabStore().map(tablighToRow)])); } catch { return ""; } };
+function gsPersistSyncState() { try { localStorage.setItem(GSHASHKEY, JSON.stringify({ sheet: gLastSheetHash, local: gLastLocalHash, at: gLastSyncAt })); localStorage.setItem(GSLASTSYNCKEY, String(gLastSyncAt || 0)); } catch {} }
+function gsLoadSyncState() { try { const x = JSON.parse(localStorage.getItem(GSHASHKEY) || "null"); if (x) { gLastSheetHash = x.sheet || null; gLastLocalHash = x.local || null; gLastSyncAt = x.at || 0; } else { gLastSyncAt = +localStorage.getItem(GSLASTSYNCKEY) || 0; } } catch {} }
+function gsMarkSynced(mRows, tRows) { gLastSheetHash = gsSheetHash(mRows, tRows); gLastLocalHash = gsLocalHash(); gLastSyncAt = Date.now(); gsPersistSyncState(); }
+const gsLastSyncTime = () => gLastSyncAt ? new Date(gLastSyncAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
 let gSuppressLoad = false; // true while a 401 refresh is fetching a new token (don't reload from Sheet then)
 const gsBool = v => v === "TRUE" || v === true || v === "true";
 const gsJson = (v, fb) => { try { const x = JSON.parse(v || ""); return x ?? fb; } catch { return fb; } };
@@ -440,7 +460,7 @@ function tablighToRow(x) {
 function sheetStatusText() {
   if (gSyncState === "loading") return "Google Sheets · Loading from your sheet…";
   if (gSyncState === "syncing") return "Google Sheets · Syncing…";
-  if (gSyncState === "synced") return "Google Sheets · Synced" + (gEmail ? " as " + gEmail : "");
+  if (gSyncState === "synced") return "Google Sheets · Synced" + (gEmail ? " as " + gEmail : "") + (gLastSyncAt ? " · Last synced " + gsLastSyncTime() : "");
   if (gSyncState === "error") return "Google Sheets · Sync failed — using this phone's data.";
   return "Google Sheets · Signed out — data stays only on this phone.";
 }
@@ -448,7 +468,7 @@ function sheetStatusHtml() {
   const signedIn = !!gToken;
   return `<div class="dash-sheet"><span class="gs-text">${esc(sheetStatusText())}</span>` +
     (signedIn
-      ? `<button class="dash-act" data-dash="gssync">Sync now</button><button class="dash-act" data-dash="gsignout">Sign out</button>`
+      ? `<button class="dash-act" data-dash="gsreload">Reload from sheet</button><button class="dash-act" data-dash="gssync">Sync now</button><button class="dash-act" data-dash="gsignout">Sign out</button>`
       : `<button class="dash-act" data-dash="gsignin">Sign in with Google</button>`) + `</div>`;
 }
 function updateSheetStatusUI() {
@@ -457,6 +477,7 @@ function updateSheetStatusUI() {
   const si = $("gsSignInBtn"); if (si) si.classList.toggle("hidden", !!gToken);
   const so = $("gsSignOutBtn"); if (so) so.classList.toggle("hidden", !gToken);
   const sn = $("gsSyncNowBtn"); if (sn) sn.classList.toggle("hidden", !gToken);
+  const rl = $("gsReloadBtn"); if (rl) rl.classList.toggle("hidden", !gToken);
 }
 function setSyncStatus(st) { gSyncState = st; updateSheetStatusUI(); if (S.tab === "dash" && $("dash")) render(); }
 async function gApi(path, opts = {}, retried = false) {
@@ -478,29 +499,78 @@ async function sheetWrite(range, values) {
   if (!values.length) return;
   await gApi("/values/" + encodeURIComponent(range) + "?valueInputOption=RAW", { method: "PUT", body: JSON.stringify({ range, majorDimension: "ROWS", values }) });
 }
-async function loadFromSheet() {
+function gsShowConflict() { gConflictShown = true; const c = $("gsConflict"); if (c) c.classList.remove("hidden"); }
+function gsHideConflict() { gConflictShown = false; const c = $("gsConflict"); if (c) c.classList.add("hidden"); }
+// Apply sheet rows to this phone (used by load and by auto-reload). Updates the
+// sync snapshot so the next check sees sheet and phone as in agreement.
+function gsApplySheetRows(mRows, tRows) {
+  profiles = mRows.filter(r => r && r[1]).map(rowToProfile);
+  migrateKids();
+  try { localStorage.setItem(KEY, JSON.stringify(profiles)); } catch {}
+  try { localStorage.setItem(TBKEY, JSON.stringify(tRows.map(rowToTabligh))); } catch {}
+  gsMarkSynced(mRows, tRows);
+  refresh(); backupInfo();
+}
+// Compare the live sheet against the last synced snapshot.
+// Returns "none" (no change), "reloaded" (sheet changed, phone unchanged —
+// took the sheet), or "conflict" (both changed, or the sheet was emptied —
+// shows the choice banner and changes nothing). Never wipes either side.
+async function gsReconcileWithSheet() {
+  if (!gToken) return "none";
+  let mRows, tRows;
+  try { [mRows, tRows] = await Promise.all([sheetGet(MEMBER_RANGE), sheetGet(TABLIGH_RANGE)]); }
+  catch { return "error"; }
+  if (gLastSheetHash === null) { gsMarkSynced(mRows, tRows); return "none"; } // no baseline yet: adopt the sheet as the baseline
+  if (gsSheetHash(mRows, tRows) === gLastSheetHash) return "none";
+  if (!mRows.length && !tRows.length) { gsShowConflict(); return "conflict"; } // sheet emptied: never auto-wipe the phone
+  if (gsLocalHash() === gLastLocalHash) { // phone unchanged since last sync: take the sheet
+    gsApplySheetRows(mRows, tRows);
+    setSyncStatus("synced");
+    return "reloaded";
+  }
+  gsShowConflict(); return "conflict";
+}
+async function gsCheckSheetChanges() { // the 60-second auto-check while signed in
+  if (!gToken || gSyncInFlight || gConflictShown) return "none";
+  if (document.hidden || !navigator.onLine) return "none";
+  const res = await gsReconcileWithSheet();
+  if (res === "reloaded") toast("Updated from your sheet");
+  return res;
+}
+function gsStartPoll() { gsStopPoll(); gPollTimer = setInterval(() => { gsCheckSheetChanges(); }, 60000); }
+function gsStopPoll() { if (gPollTimer) { clearInterval(gPollTimer); gPollTimer = null; } }
+async function loadFromSheet(preRows, opts = {}) {
   if (!gToken) return;
   setSyncStatus("loading");
   try {
-    const [mRows, tRows] = await Promise.all([sheetGet(MEMBER_RANGE), sheetGet(TABLIGH_RANGE)]);
+    const [mRows, tRows] = preRows || await Promise.all([sheetGet(MEMBER_RANGE), sheetGet(TABLIGH_RANGE)]);
     if (!mRows.length && !tRows.length) { // fresh empty sheet: keep this phone's data and push it up instead of wiping it
-      setSyncStatus("synced"); scheduleSync(0); refresh(); backupInfo(); return;
+      if (opts.forceEmptyWipe) { gsApplySheetRows([], []); setSyncStatus("synced"); toast("Loaded 0 members from Google Sheets"); return; }
+      gsMarkSynced([], []); setSyncStatus("synced"); scheduleSync(0); refresh(); backupInfo(); return;
     }
-    profiles = mRows.filter(r => r && r[1]).map(rowToProfile);
-    migrateKids();
-    try { localStorage.setItem(KEY, JSON.stringify(profiles)); } catch {}
-    try { localStorage.setItem(TBKEY, JSON.stringify(tRows.map(rowToTabligh))); } catch {}
-    setSyncStatus("synced"); refresh(); backupInfo();
+    gsApplySheetRows(mRows, tRows);
+    setSyncStatus("synced"); gsStartPoll();
     toast("Loaded " + profiles.length + " members from Google Sheets");
   } catch (e) { setSyncStatus("error"); toast("Could not load from Google Sheets — using this phone's data."); }
 }
-async function syncToSheet() {
+async function gsReloadFromSheet() { if (!gToken) return; gsHideConflict(); await loadFromSheet(); }
+async function gsKeepPhoneData() { // user chose this phone over the sheet: push the phone up, skipping the pre-sync check
+  gsHideConflict(); await syncToSheet(true);
+}
+async function syncToSheet(force) {
   if (!gToken) return;
   if (gSyncInFlight) { gSyncQueued = true; return; }
   gSyncInFlight = true; setSyncStatus("syncing");
   try {
-    await sheetWrite(MEMBER_RANGE, profiles.map(profileToRow));
-    await sheetWrite(TABLIGH_RANGE, tabStore().map(tablighToRow));
+    if (!force) { // check the sheet first so a sheet edit is never silently overwritten
+      const res = await gsReconcileWithSheet();
+      if (res === "conflict") { setSyncStatus("synced"); return; } // choice banner is showing; wait for the user
+      if (res === "reloaded") return; // sheet was taken first, so there is nothing left to upload
+    }
+    const mRows = profiles.map(profileToRow), tRows = tabStore().map(tablighToRow);
+    await sheetWrite(MEMBER_RANGE, mRows);
+    await sheetWrite(TABLIGH_RANGE, tRows);
+    gsMarkSynced(mRows, tRows);
     setSyncStatus("synced");
   } catch (e) { setSyncStatus("error"); toast("Google Sheets sync failed — your data is still saved on this phone."); }
   finally { gSyncInFlight = false; if (gSyncQueued) { gSyncQueued = false; scheduleSync(0); } }
@@ -514,7 +584,7 @@ function ensureTokenClient() {
   gTokenClient = google.accounts.oauth2.initTokenClient({ client_id: GOOGLE_CLIENT_ID,
     scope: GOOGLE_SHEETS_SCOPE + " openid email",
     callback: async resp => {
-      if (resp && resp.access_token) { gToken = resp.access_token; await fetchGoogleEmail(); try { localStorage.setItem(GSKEY, JSON.stringify({ token: gToken, email: gEmail, expires_at: Date.now() + (resp.expires_in || 3600) * 1000 })); } catch {} if (!gSuppressLoad) await loadFromSheet(); }
+      if (resp && resp.access_token) { gToken = resp.access_token; await fetchGoogleEmail(); try { localStorage.setItem(GSKEY, JSON.stringify({ token: gToken, email: gEmail, expires_at: Date.now() + (resp.expires_in || 3600) * 1000 })); } catch {} gsLoadSyncState(); if (!gSuppressLoad) await loadFromSheet(); }
       else { setSyncStatus("error"); toast("Google sign-in did not complete."); }
     } });
 }
@@ -526,6 +596,7 @@ async function signInGoogle() {
   gTokenClient.requestAccessToken({ prompt: "" });
 }
 function signOutGoogle() {
+  gsStopPoll(); gsHideConflict();
   try { localStorage.removeItem(GSKEY); } catch {}
   const t = gToken; gToken = null; gEmail = ""; gTokenClient = null;
   try { if (t && window.google && google.accounts && google.accounts.oauth2) google.accounts.oauth2.revoke(t, () => {}); } catch {}
@@ -540,6 +611,7 @@ async function restoreGoogleSession() {
   if (saved.expires_at && saved.expires_at > Date.now() + 60000) {
     gToken = saved.token; gEmail = saved.email || "";
     setSyncStatus("loading"); updateSheetStatusUI();
+    gsLoadSyncState(); gsStartPoll();
     await loadFromSheet(); return;
   }
   // Token expired: silent refresh. loadScript is defined later in the file;
@@ -1304,6 +1376,9 @@ document.addEventListener("DOMContentLoaded", () => {
   $("gsSignInBtn").onclick = () => { closeSheet("moreSheet"); signInGoogle(); };
   $("gsSignOutBtn").onclick = () => { closeSheet("moreSheet"); signOutGoogle(); };
   $("gsSyncNowBtn").onclick = () => { closeSheet("moreSheet"); syncToSheet(); };
+  $("gsReloadBtn").onclick = () => { closeSheet("moreSheet"); gsReloadFromSheet(); };
+  $("gsConflictReload").onclick = () => { gsHideConflict(); loadFromSheet(null, { forceEmptyWipe: true }); };
+  $("gsConflictKeep").onclick = () => { gsKeepPhoneData(); };
   navigator.storage?.persist?.();
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
   const lb = daysSince(localStorage.getItem(BKEY));
@@ -1335,6 +1410,7 @@ document.addEventListener("DOMContentLoaded", () => {
     else if (a === "gsignin") signInGoogle();
     else if (a === "gsignout") signOutGoogle();
     else if (a === "gssync") syncToSheet();
+    else if (a === "gsreload") gsReloadFromSheet();
   });
   $("chips").addEventListener("click", e => {
     const c = e.target.closest(".pill"); if (!c) return;
