@@ -404,13 +404,16 @@ const KEY = "community_profiles_v4", BKEY = "tajnid_last_backup";
 
 // ---------- Google Sheets live data (private; token in memory only) ----------
 // Sign-in uses Google Identity Services with the OAuth client below. The
-// client ID is not a secret. The access token is kept in memory only — never
-// in localStorage — so signing out (or closing the app) ends the session.
+// client ID is not a secret. The access token is saved in localStorage with
+// its expiry (about 1 hour) so closing the app does NOT sign you out.
+// On reopen, a still-valid token is reused; an expired one is refreshed
+// silently in the background (no prompt). Sign out clears the saved token.
 // Signed out, the app works exactly as before: localStorage only.
 // Rollback: delete this block and the gs* UI below to return to local-only.
 const GOOGLE_CLIENT_ID = "795354813447-3q8c168kcg0i6r8cvjt2ioh7911ibgci.apps.googleusercontent.com";
 const SHEET_ID = "1-yhtBb5ErHSsUO3babVsBcJX5QHiZdtPW87KAumwpq4";
 const GOOGLE_SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
+const GSKEY = "tajnid_google_session"; // {token, email, expires_at}
 const MEMBER_COLS = ["id","name","role","phone","homePhone","address","memberId","wasiyyat","familyId","chapter","auxiliary","isAmila","nauMubai","subRating","namazRating","commRating","financialStatus","lastContact","twh","dynamics","extraNotes","outreach","avatar","log_json","children_json","survey_json","parentId"];
 const TABLIGH_COLS = ["id","name","phone","date","type","where","bait","baitDate","notes","pid","log_json"];
 const MEMBER_RANGE = "Members!A2:AA", TABLIGH_RANGE = "Tabligh!A2:K";
@@ -511,7 +514,7 @@ function ensureTokenClient() {
   gTokenClient = google.accounts.oauth2.initTokenClient({ client_id: GOOGLE_CLIENT_ID,
     scope: GOOGLE_SHEETS_SCOPE + " openid email",
     callback: async resp => {
-      if (resp && resp.access_token) { gToken = resp.access_token; await fetchGoogleEmail(); if (!gSuppressLoad) await loadFromSheet(); }
+      if (resp && resp.access_token) { gToken = resp.access_token; await fetchGoogleEmail(); try { localStorage.setItem(GSKEY, JSON.stringify({ token: gToken, email: gEmail, expires_at: Date.now() + (resp.expires_in || 3600) * 1000 })); } catch {} if (!gSuppressLoad) await loadFromSheet(); }
       else { setSyncStatus("error"); toast("Google sign-in did not complete."); }
     } });
 }
@@ -523,9 +526,31 @@ async function signInGoogle() {
   gTokenClient.requestAccessToken({ prompt: "" });
 }
 function signOutGoogle() {
+  try { localStorage.removeItem(GSKEY); } catch {}
   const t = gToken; gToken = null; gEmail = ""; gTokenClient = null;
   try { if (t && window.google && google.accounts && google.accounts.oauth2) google.accounts.oauth2.revoke(t, () => {}); } catch {}
   setSyncStatus("local"); toast("Signed out of Google — data stays on this phone.");
+}
+// Restore the saved Google session on reopen: reuse a still-valid token,
+// or ask Google silently for a fresh one (prompt: "" — no popup if already granted).
+async function restoreGoogleSession() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(GSKEY) || "null"); } catch {}
+  if (!saved || !saved.token) return;
+  if (saved.expires_at && saved.expires_at > Date.now() + 60000) {
+    gToken = saved.token; gEmail = saved.email || "";
+    setSyncStatus("loading"); updateSheetStatusUI();
+    await loadFromSheet(); return;
+  }
+  // Token expired: silent refresh. loadScript is defined later in the file;
+  // fall back to a plain script tag if it is not available yet.
+  try {
+    if (!window.google || !google.accounts || !google.accounts.oauth2) {
+      if (typeof loadScript === "function") await loadScript("https://accounts.google.com/gsi/client");
+      else await new Promise((res, rej) => { const sc = document.createElement("script"); sc.src = "https://accounts.google.com/gsi/client"; sc.onload = res; sc.onerror = rej; document.head.appendChild(sc); });
+    }
+    if (window.google && google.accounts && google.accounts.oauth2) { ensureTokenClient(); gTokenClient.requestAccessToken({ prompt: "" }); }
+  } catch { setSyncStatus("local"); }
 }
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1275,7 +1300,7 @@ function openPick(p, kind) {
 document.addEventListener("DOMContentLoaded", () => {
   load();
   document.querySelectorAll('[data-group="sub"],[data-group="namaz"],[data-group="comm"]').forEach(g => g.innerHTML = RATINGS.map(r => `<button data-v="${r}">${r}</button>`).join(""));
-  refresh(); backupInfo(); updateSheetStatusUI();
+  refresh(); backupInfo(); updateSheetStatusUI(); restoreGoogleSession();
   $("gsSignInBtn").onclick = () => { closeSheet("moreSheet"); signInGoogle(); };
   $("gsSignOutBtn").onclick = () => { closeSheet("moreSheet"); signOutGoogle(); };
   $("gsSyncNowBtn").onclick = () => { closeSheet("moreSheet"); syncToSheet(); };
