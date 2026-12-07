@@ -214,6 +214,20 @@ select.field { appearance: none; -webkit-appearance: none; }
 .dash-sheet .gs-text { flex:1; min-width:160px; color:#a5f3fc; font-size:13px; }
 .dash-sheet .dash-act { flex:0 0 auto; padding:8px 12px; }
 <script src="https://accounts.google.com/gsi/client" async defer></script>
+/* Near me / Select / drill-down / flag (added 2026-12-07) */
+.dash select { background:rgba(15,23,42,.9); color:#e2e8f0; border:1px solid rgba(34,211,238,.3); border-radius:10px; padding:8px 10px; font-size:14px; }
+.dash-filters { display:flex; gap:8px; margin-top:10px; }
+.dash-filters select { flex:1; min-width:0; }
+.dash-drill { display:block; width:100%; text-align:left; cursor:pointer; }
+button.dash-drill:active, .dash-tile.dash-drill:active { opacity:.65; }
+.dash-tile.dash-drill { cursor:pointer; }
+.dash-seg { display:block; height:100%; padding:0; border:0; cursor:pointer; }
+.dash-seg:active { opacity:.7; }
+.row.sel { background:var(--fill); }
+.row .sel-check { color:var(--accent); font-weight:800; font-size:18px; }
+.drill-banner { display:flex; align-items:center; gap:8px; background:var(--card); border-radius:12px; padding:10px 12px; margin-top:12px; font-size:14px; }
+.drill-banner b { flex:1; min-width:0; font-weight:600; }
+.drill-banner button { color:var(--accent); font-weight:600; flex:none; }
 </style>
 </head>
 <body>
@@ -245,7 +259,12 @@ select.field { appearance: none; -webkit-appearance: none; }
           <option value="most_active">Most active</option>
           <option value="stale">Longest since contact</option>
           <option value="chapter">Halqa</option>
+          <option value="nearest">Nearest first</option>
         </select>
+        <button class="pill" id="nearBtn">Near me</button>
+        <select class="pill" id="radiusSel"><option value="any">Any distance</option><option value="5">Within 5 km</option><option value="10">Within 10 km</option><option value="25">Within 25 km</option><option value="50">Within 50 km</option></select>
+        <button class="pill" id="selectBtn">Select</button>
+        <button class="pill" id="routeListBtn">Route this list</button>
       </div>
       <div class="bar" id="chips" style="padding-top:0">
         <button class="pill on" data-f="all">All</button>
@@ -256,6 +275,7 @@ select.field { appearance: none; -webkit-appearance: none; }
         <button class="pill" data-f="nm">Nau Mubai</button>
         <button class="pill" data-f="stale30">Not contacted 30d</button>
         <button class="pill" data-f="hardship">Needs help</button>
+        <button class="pill" data-f="flagged">Flagged</button>
         <button class="pill" data-f="amila">Amila</button>
         <button class="pill" data-f="Ansarullah">Ansar</button>
         <button class="pill" data-f="Khuddam">Khuddam</button>
@@ -264,6 +284,12 @@ select.field { appearance: none; -webkit-appearance: none; }
       <div class="bar hidden" id="workChips" style="padding-top:0">
         <button class="pill on" data-w="">Any</button><button class="pill" data-w="Chanda">Chanda</button><button class="pill" data-w="Prayers">Prayers</button>
         <button class="pill" data-w="Communication">Communication</button><button class="pill" data-w="This Week with Huzoor">This Week with Huzoor</button><button class="pill" data-w="Finances">Finances</button>
+      </div>
+      <div class="bar hidden" id="selectBar" style="padding-top:0">
+        <span class="pill" id="selCount">0 selected</span>
+        <button class="pill" id="routeSelBtn">Route in Maps</button>
+        <button class="pill" id="selAllBtn">Select all in list</button>
+        <button class="pill" id="selClearBtn">Clear</button>
       </div>
     </div>
   </header>
@@ -305,6 +331,10 @@ select.field { appearance: none; -webkit-appearance: none; }
       <div class="mark"><div class="seg" data-group="aux"><button data-v="Ansarullah">Ansar</button><button data-v="Khuddam">Khuddam</button><button data-v="Lajna">Lajna</button><button data-v="Atfal">Atfal</button><button data-v="Nasirat">Nasirat</button></div></div>
       <div class="kv"><span style="color:var(--text)">Amila member</span><span><button id="amilaBtn" class="link"></button></span></div>
       <div class="kv"><span style="color:var(--text)">Nau Mubai (new Ahmadi)</span><span><button id="nmBtn" class="link"></button></span></div>
+    </div>
+    <div class="sec-h">Flag</div>
+    <div class="group">
+      <div class="mark"><div class="seg" data-group="flag"><button data-v="">No flag</button><button data-v="moved">Moved out</button><button data-v="unreachable">Unreachable</button><button data-v="unverified">Can't confirm in Halqa</button></div></div>
     </div>
     <div class="sec-h">Marks</div>
     <div class="group">
@@ -408,6 +438,49 @@ select.field { appearance: none; -webkit-appearance: none; }
 const RI = "Inshā’Allāh", RA = "Alḥamdulillāh", RM = "Māshā’Allāh", RATINGS = [RI, RA, RM];
 const RCODE = { [RI]: "I", [RA]: "A", [RM]: "M" };
 const RF = { sub: "subRating", namaz: "namazRating", comm: "commRating" };
+const FLAG_LABEL = { moved: "Moved out", unreachable: "Unreachable", unverified: "Not confirmed in Halqa" };
+
+// ---------- Near me: distance + geocoding (on-device only) ----------
+// Addresses are text only, so each address is looked up once via Nominatim
+// (OpenStreetMap) and cached in localStorage; coordinates are never sent to
+// the Sheet. Distances are straight-line (haversine) km, in memory only.
+const GEOKEY = "tajnid_geo_v1";
+const GEO = { loc: null, dist: new Map(), locating: false, cache: {} };
+try { GEO.cache = JSON.parse(localStorage.getItem(GEOKEY) || "{}") || {}; } catch { GEO.cache = {}; }
+const geoSaveCache = () => { try { localStorage.setItem(GEOKEY, JSON.stringify(GEO.cache)); } catch {} };
+const geoNorm = a => String(a || "").trim().toLowerCase().replace(/\s+/g, " ").replace(/,\s*canada$/, "");
+const haversineKm = (la1, lo1, la2, lo2) => { const R = 6371, dLa = (la2 - la1) * Math.PI / 180, dLo = (lo2 - lo1) * Math.PI / 180;
+  const h = Math.sin(dLa / 2) ** 2 + Math.cos(la1 * Math.PI / 180) * Math.cos(la2 * Math.PI / 180) * Math.sin(dLo / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h)); };
+function geoComputeAll() { if (!GEO.loc) return; for (const p of profiles) { const c = GEO.cache[geoNorm(p.address)]; GEO.dist.set(p.id, c ? haversineKm(GEO.loc.lat, GEO.loc.lng, c.lat, c.lng) : null); } }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function geoLookup(addr) {
+  const res = await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=" + encodeURIComponent(addr), { headers: { Accept: "application/json" } });
+  if (!res.ok) return null;
+  const d = await res.json();
+  return d && d[0] ? { lat: +d[0].lat, lng: +d[0].lon } : null;
+}
+// Geocode every address in the current (pre-distance) list, one at a time
+// ~1.1s apart per Nominatim's usage policy, skipping cached addresses.
+async function geocodeCurrentList() {
+  if (!GEO.loc || GEO.locating) return;
+  const todo = profiles.filter(p => matches(p, true) && p.address && p.address.trim() && !GEO.cache[geoNorm(p.address)]);
+  if (!todo.length) { geoComputeAll(); render(); return; }
+  GEO.locating = true;
+  const btn = $("nearBtn");
+  for (let i = 0; i < todo.length; i++) {
+    if (!S.near) break;
+    if (btn) btn.textContent = `Locating ${i + 1}/${todo.length}…`;
+    try { const c = await geoLookup(todo[i].address); if (c) GEO.cache[geoNorm(todo[i].address)] = { ...c, at: Date.now() }; } catch {}
+    geoSaveCache(); geoComputeAll();
+    if (i < todo.length - 1) await sleep(1100);
+  }
+  GEO.locating = false;
+  if (btn) btn.textContent = "Near me";
+  render();
+}
+let geoTimer = null;
+function scheduleGeocode() { if (!S.near || !GEO.loc) return; clearTimeout(geoTimer); geoTimer = setTimeout(geocodeCurrentList, 400); }
 const KEY = "community_profiles_v4", BKEY = "tajnid_last_backup";
 
 // ---------- Google Sheets live data (private; token in memory only) ----------
@@ -424,9 +497,9 @@ const GOOGLE_SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
 const GSKEY = "tajnid_google_session"; // {token, email, expires_at}
 const GSHASHKEY = "tajnid_last_sheet_hash"; // {sheet, local, at} — hashes only, never member data
 const GSLASTSYNCKEY = "tajnid_last_sync_at"; // ms timestamp of the last successful sync
-const MEMBER_COLS = ["id","name","role","phone","homePhone","address","memberId","wasiyyat","familyId","chapter","auxiliary","isAmila","nauMubai","subRating","namazRating","commRating","financialStatus","lastContact","twh","dynamics","extraNotes","outreach","avatar","log_json","children_json","survey_json","parentId"];
+const MEMBER_COLS = ["id","name","role","phone","homePhone","address","memberId","wasiyyat","familyId","chapter","auxiliary","isAmila","nauMubai","subRating","namazRating","commRating","financialStatus","lastContact","twh","dynamics","extraNotes","outreach","avatar","log_json","children_json","survey_json","parentId","flag"];
 const TABLIGH_COLS = ["id","name","phone","date","type","where","bait","baitDate","notes","pid","log_json"];
-const MEMBER_RANGE = "Members!A2:AA", TABLIGH_RANGE = "Tabligh!A2:K";
+const MEMBER_RANGE = "Members!A2:AB", TABLIGH_RANGE = "Tabligh!A2:K";
 let gToken = null, gEmail = "", gSyncState = "local"; // local | loading | syncing | synced | error
 let gTokenClient = null, gSyncTimer = null, gSyncInFlight = false, gSyncQueued = false;
 let gPollTimer = null, gConflictShown = false;
@@ -445,10 +518,10 @@ const gsJson = (v, fb) => { try { const x = JSON.parse(v || ""); return x ?? fb;
 const gsStr = v => v == null ? "" : String(v);
 function rowToProfile(r) {
   const o = {}; MEMBER_COLS.forEach((k, i) => o[k] = gsStr(r[i]));
-  return { id: o.id || uid(), name: o.name, role: o.role, phone: o.phone, homePhone: o.homePhone, address: o.address, memberId: o.memberId, wasiyyat: o.wasiyyat, familyId: o.familyId, chapter: o.chapter, auxiliary: o.auxiliary || "Ansarullah", isAmila: gsBool(o.isAmila), nauMubai: gsBool(o.nauMubai), subRating: o.subRating, namazRating: o.namazRating, commRating: o.commRating, financialStatus: o.financialStatus, lastContact: o.lastContact, twh: o.twh, dynamics: o.dynamics, extraNotes: o.extraNotes, outreach: o.outreach, avatar: o.avatar, log: gsJson(o.log_json, []), children: gsJson(o.children_json, []), parentId: o.parentId, ...(Object.keys(gsJson(o.survey_json, {})).length ? { survey: gsJson(o.survey_json, {}) } : {}) };
+  return { id: o.id || uid(), name: o.name, role: o.role, phone: o.phone, homePhone: o.homePhone, address: o.address, memberId: o.memberId, wasiyyat: o.wasiyyat, familyId: o.familyId, chapter: o.chapter, auxiliary: o.auxiliary || "Ansarullah", isAmila: gsBool(o.isAmila), nauMubai: gsBool(o.nauMubai), subRating: o.subRating, namazRating: o.namazRating, commRating: o.commRating, financialStatus: o.financialStatus, lastContact: o.lastContact, twh: o.twh, dynamics: o.dynamics, extraNotes: o.extraNotes, outreach: o.outreach, avatar: o.avatar, log: gsJson(o.log_json, []), children: gsJson(o.children_json, []), parentId: o.parentId, flag: o.flag || "", ...(Object.keys(gsJson(o.survey_json, {})).length ? { survey: gsJson(o.survey_json, {}) } : {}) };
 }
 function profileToRow(p) {
-  return [p.id, p.name, p.role, p.phone, p.homePhone, p.address, p.memberId, p.wasiyyat, p.familyId, p.chapter, p.auxiliary, p.isAmila ? "TRUE" : "FALSE", p.nauMubai ? "TRUE" : "FALSE", p.subRating, p.namazRating, p.commRating, p.financialStatus, p.lastContact, p.twh || "", p.dynamics, p.extraNotes, p.outreach, p.avatar || "", JSON.stringify(p.log || []), JSON.stringify(p.children || []), JSON.stringify(p.survey || {}), p.parentId || ""];
+  return [p.id, p.name, p.role, p.phone, p.homePhone, p.address, p.memberId, p.wasiyyat, p.familyId, p.chapter, p.auxiliary, p.isAmila ? "TRUE" : "FALSE", p.nauMubai ? "TRUE" : "FALSE", p.subRating, p.namazRating, p.commRating, p.financialStatus, p.lastContact, p.twh || "", p.dynamics, p.extraNotes, p.outreach, p.avatar || "", JSON.stringify(p.log || []), JSON.stringify(p.children || []), JSON.stringify(p.survey || {}), p.parentId || "", p.flag || ""];
 }
 function rowToTabligh(r) {
   const o = {}; TABLIGH_COLS.forEach((k, i) => o[k] = gsStr(r[i]));
@@ -641,8 +714,10 @@ const IC = {
 };
 
 let profiles = [], parsed = [], photoTarget = null, toastT;
-const S = { work: "", filter: "all", chapter: "all", sort: "name_asc", search: "", limit: 60, view: null, tab: "dash" };
-const M = { nm: false, aux: "Ansarullah", amila: false, sub: "", namaz: "", comm: "", fin: "", kids: [], photo: "" };
+const S = { work: "", filter: "all", chapter: "all", sort: "name_asc", search: "", limit: 60, view: null, tab: "dash",
+  dashChapter: "all", dashAux: "all", drillMonth: null, drillRatingKey: null, drillRatingVal: null, drillAux: null, drill: null,
+  near: false, radius: "any", selectMode: false };
+const M = { nm: false, aux: "Ansarullah", amila: false, sub: "", namaz: "", comm: "", fin: "", kids: [], photo: "", flag: "" };
 
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2600); }
 
@@ -698,8 +773,11 @@ function fillChapterSelects() {
 }
 
 // ---------- List ----------
-function matches(p) {
+function matches(p, ignoreNear) {
   if (S.chapter !== "all" && p.chapter !== S.chapter) return false;
+  if (S.drillAux && S.drillAux !== "all" && p.auxiliary !== S.drillAux) return false;
+  if (S.drillMonth && !((p.log || []).some(x => inMonth(x.d, S.drillMonth) && CONTACT.has(x.t)))) return false;
+  if (S.drillRatingKey) { if ((p[RF[S.drillRatingKey]] || "") !== (S.drillRatingVal || "")) return false; }
   const f = S.filter;
   if (["Ansarullah", "Khuddam", "Lajna", "Atfal", "Nasirat"].includes(f) && p.auxiliary !== f) return false;
   if (f === "nm" && !p.nauMubai) return false;
@@ -709,6 +787,13 @@ function matches(p) {
   if (f === "inshallah" && !(S.work ? needReasons(p).includes(S.work) : needReasons(p).length)) return false;
   if (f === "transition" && !kids14(p).length) return false;
   if (f === "hardship" && !hardship(p)) return false;
+  if (f === "flagged" && !p.flag) return false;
+  if (f === "contacted30") { const d = daysSince(p.lastContact); if (d === null || d > 30) return false; }
+  if (f === "never" && p.lastContact) return false;
+  if (f === "surveyed" && !(isKid(p) && p.survey)) return false;
+  if (!ignoreNear && S.near && GEO.loc && S.radius !== "any" && !GEO.locating) {
+    const d = GEO.dist.get(p.id); if (d == null || d > +S.radius) return false;
+  }
   if (S.search) {
     const hay = [p.name, p.role, p.chapter, p.auxiliary, p.phone, p.homePhone, p.address, p.memberId, p.dynamics, p.extraNotes, p.outreach,
       ...(p.children || []).flatMap(c => [c.name, c.concern])].join(" ").toLowerCase();
@@ -721,7 +806,8 @@ const SORTS = {
   needs_work: (a, b) => score(a) - score(b) || a.name.localeCompare(b.name),
   most_active: (a, b) => score(b) - score(a) || a.name.localeCompare(b.name),
   stale: (a, b) => (daysSince(b.lastContact) ?? 1e9) - (daysSince(a.lastContact) ?? 1e9) || a.name.localeCompare(b.name),
-  chapter: (a, b) => (a.chapter || "~").localeCompare(b.chapter || "~") || a.name.localeCompare(b.name)
+  chapter: (a, b) => (a.chapter || "~").localeCompare(b.chapter || "~") || a.name.localeCompare(b.name),
+  nearest: (a, b) => ((a.flag ? 1 : 0) - (b.flag ? 1 : 0)) || (GEO.dist.get(a.id) ?? 1e9) - (GEO.dist.get(b.id) ?? 1e9) || a.name.localeCompare(b.name)
 };
 function row(p) {
   const tags = [];
@@ -729,11 +815,94 @@ function row(p) {
   const nr = needReasons(p).filter(x => x !== "Finances"); if (nr.length) tags.push(`<span class="tag red">Work on: ${esc(nr.join(", "))}</span>`);
   if (p.nauMubai) tags.push(`<span class="tag gray">Nau Mubai</span>`);
   if (hardship(p)) tags.push(`<span class="tag red">${p.financialStatus === "Urgent Hardship" ? "Urgent" : "Needs help"}</span>`);
+  if (p.flag) tags.push(`<span class="tag ${p.flag === "unverified" ? "gray" : "red"}">${esc(FLAG_LABEL[p.flag] || "Flagged")}</span>`);
   const d = daysSince(p.lastContact); if (d !== null && d > 30) tags.push(`<span class="tag gray">${d}d since contact</span>`);
-  return `<button class="row" data-open="${p.id}">${avatar(p, 40)}
+  const distTxt = (S.near && S.tab === "dir") ? (GEO.dist.get(p.id) == null ? "No address" : GEO.dist.get(p.id).toFixed(1) + " km") : "";
+  const sel = S.selectMode && S.tab === "dir" && SEL.has(p.id);
+  return `<button class="row${sel ? " sel" : ""}" data-open="${p.id}">${avatar(p, 40)}
     <div class="row-main"><div class="row-title">${esc(p.name)}${p.isAmila ? '<span class="star">★</span>' : ""}</div>
-      <div class="row-sub">${esc([auxShort(p.auxiliary), p.role, S.chapter === "all" && S.sort !== "chapter" ? p.chapter : ""].filter(Boolean).join(" · "))}</div>${tags.join("")}</div>
-    <div class="dots">${marks(p).map(r => `<i class="dot ${RCODE[r] || ""}"></i>`).join("")}</div><span class="chev">${IC.chev}</span></button>`;
+      <div class="row-sub">${esc([auxShort(p.auxiliary), p.role, S.chapter === "all" && S.sort !== "chapter" ? p.chapter : "", distTxt].filter(Boolean).join(" · "))}</div>${tags.join("")}</div>
+    <div class="dots">${marks(p).map(r => `<i class="dot ${RCODE[r] || ""}"></i>`).join("")}</div>${sel ? '<span class="sel-check">✓</span>' : `<span class="chev">${IC.chev}</span>`}</button>`;
+}
+// ---------- Select & route in Maps ----------
+const SEL = new Set();
+let ROUTE = { sig: "", addrs: [], idx: 0 };
+function currentList() { return profiles.filter(p => matches(p)).sort(SORTS[S.sort]); }
+function updateSelectBar() {
+  const bar = $("selectBar"); if (!bar) return;
+  bar.classList.toggle("hidden", S.tab !== "dir" || !S.selectMode);
+  $("selCount").textContent = SEL.size + " selected";
+  $("selectBtn").classList.toggle("on", S.selectMode);
+}
+function setSelectMode(on) { S.selectMode = on; if (!on) SEL.clear(); ROUTE = { sig: "", addrs: [], idx: 0 }; updateSelectBar(); render(); }
+function mapsUrlFor(chunk) {
+  const enc = a => encodeURIComponent(a);
+  if (chunk.length === 1) {
+    const origin = GEO.loc ? `${GEO.loc.lat},${GEO.loc.lng}` : enc(chunk[0]);
+    return `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${enc(chunk[0])}&travelmode=driving`;
+  }
+  const origin = GEO.loc ? `${GEO.loc.lat},${GEO.loc.lng}` : enc(chunk[0]);
+  const dest = enc(chunk[chunk.length - 1]);
+  const mids = GEO.loc ? chunk.slice(0, -1) : chunk.slice(1, -1);
+  const wp = mids.length ? `&waypoints=optimize:true|${mids.map(enc).join("|")}` : "";
+  return `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${dest}${wp}&travelmode=driving`;
+}
+// Open the next chunk of up to 10 stops; a repeated tap advances to the
+// next chunk. A new list/selection restarts from chunk 1. Flagged people
+// are never routed; how many were skipped is toasted.
+function openRoute(list) {
+  const withAddr = list.filter(p => p.address && p.address.trim());
+  const skippedFlagged = withAddr.filter(p => p.flag).length;
+  const routable = withAddr.filter(p => !p.flag);
+  if (!routable.length) { toast(skippedFlagged ? `Skipped ${skippedFlagged} flagged ${skippedFlagged === 1 ? "person" : "people"} — no addresses to route` : "No addresses to route"); return; }
+  const ordered = GEO.loc ? [...routable].sort((a, b) => (GEO.dist.get(a.id) ?? 1e9) - (GEO.dist.get(b.id) ?? 1e9)) : routable;
+  const sig = ordered.map(p => p.id).join(",");
+  if (ROUTE.sig !== sig) ROUTE = { sig, addrs: ordered.map(p => p.address.trim()), idx: 0 };
+  const total = ROUTE.addrs.length, chunks = Math.ceil(total / 10);
+  if (ROUTE.idx >= chunks) ROUTE.idx = 0;
+  const chunk = ROUTE.addrs.slice(ROUTE.idx * 10, ROUTE.idx * 10 + 10);
+  const from = ROUTE.idx * 10 + 1, to = Math.min(total, (ROUTE.idx + 1) * 10);
+  ROUTE.idx++;
+  window.open(mapsUrlFor(chunk), "_blank");
+  const msg = total > 10 ? `Opened stops ${from}–${to} of ${total} — tap Route again for the next stops` : `Opened route with ${total} stop${total === 1 ? "" : "s"} in Maps`;
+  toast(msg + (skippedFlagged ? ` — skipped ${skippedFlagged} flagged ${skippedFlagged === 1 ? "person" : "people"}` : ""));
+}
+function clearDrillSpecific() { S.drillMonth = null; S.drillRatingKey = null; S.drillRatingVal = null; S.drillAux = null; S.drill = null; }
+function clearDrill() { clearDrillSpecific(); S.filter = "all"; S.chapter = "all"; S.work = ""; S.limit = 60; syncFilterUI(); render(); }
+function syncFilterUI() {
+  const cf = $("chapterFilter"); if (cf) cf.value = S.chapter;
+  document.querySelectorAll("#chips .pill").forEach(x => x.classList.toggle("on", x.dataset.f === S.filter));
+  $("workChips").classList.toggle("hidden", S.filter !== "inshallah");
+  document.querySelectorAll("#workChips .pill").forEach(x => x.classList.toggle("on", x.dataset.w === (S.work || "")));
+  const ss = $("sortSel"); if (ss) ss.value = S.sort;
+  const rs = $("radiusSel"); if (rs) rs.value = S.radius;
+  const nb = $("nearBtn"); if (nb) nb.classList.toggle("on", S.near);
+  updateSelectBar();
+}
+const DRILL_LABEL = { all: "All members", contacted30: "Contacted in last 30 days", never: "Never contacted", inshallah: "Work on", hardship: "Needs help", nm: "Nau Mubai", surveyed: "Atfal / Nasirat surveyed", flagged: "Flagged", unrated: "Not rated", stale30: "Not contacted in 30 days", amila: "Amila" };
+function drillLabel() {
+  const parts = [];
+  if (S.filter && S.filter !== "all") parts.push(DRILL_LABEL[S.filter] || S.filter);
+  if (S.drillMonth) parts.push("Contacted " + new Date(S.drillMonth + "-15").toLocaleDateString(undefined, { month: "long", year: "numeric" }));
+  if (S.drillRatingKey) parts.push({ sub: "Chanda", namaz: "Namaz & programs", comm: "Communication" }[S.drillRatingKey] + ": " + (S.drillRatingVal || "Not rated"));
+  if (S.drillAux && S.drillAux !== "all") parts.push("Auxiliary: " + S.drillAux);
+  if (S.chapter && S.chapter !== "all") parts.push("Halqa: " + S.chapter);
+  return parts.join(" · ") || "All members";
+}
+// Drill from the dashboard into the Directory, carrying the dashboard filters.
+function drillTo(opts) {
+  if (opts.tabligh) { $("openTab").click(); return; }
+  S.tab = "dir";
+  S.chapter = S.dashChapter !== "all" ? S.dashChapter : (opts.chapter || "all");
+  S.drillAux = S.dashAux !== "all" ? S.dashAux : null;
+  S.filter = opts.filter || "all";
+  S.drillMonth = opts.month || null;
+  S.drillRatingKey = opts.ratingKey || null;
+  S.drillRatingVal = opts.ratingVal !== undefined ? opts.ratingVal : null;
+  if (opts.chapter) S.chapter = opts.chapter;
+  S.search = ""; const sq = $("search"); if (sq) sq.value = "";
+  S.work = ""; S.limit = 60; S.near = false; S.drill = drillLabel();
+  syncFilterUI(); render();
 }
 function render() {
   const total = profiles.length, nCh = chapters().length;
@@ -748,6 +917,7 @@ function render() {
   $("list").classList.toggle("hidden", isDash);
   $("dash").classList.toggle("hidden", !isDash);
   if (isDash) { renderDash(); return; }
+  updateSelectBar();
   if (!total) {
     $("list").innerHTML = `<div class="empty"><h3>No members yet</h3><p>Import your Tajnid list or add someone.</p><div style="height:20px"></div>
       <button class="btn" data-go="import">Import members</button><div style="height:10px"></div><button class="btn ghost" data-go="add">Add a person</button></div>`;
@@ -757,70 +927,81 @@ function render() {
   const shown = list.slice(0, S.limit);
   const groups = new Map();
   for (const p of shown) { const k = S.sort === "chapter" ? (p.chapter || "No halqa") : ""; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); }
-  let html = `<div class="sec-h">${list.length.toLocaleString()} ${list.length === 1 ? "person" : "people"}</div>`;
+  const banner = S.drill ? `<div class="drill-banner"><b>Showing: ${esc(S.drill)}</b><button data-clear-drill>✕ Clear</button></div>` : "";
+  let html = banner + `<div class="sec-h">${list.length.toLocaleString()} ${list.length === 1 ? "person" : "people"}</div>`;
   for (const [h, ps] of groups) html += `${h ? `<div class="sec-h">${esc(h)}</div>` : ""}<div class="group list">${ps.map(row).join("")}</div>`;
   if (list.length > S.limit) html += `<button class="more-btn" data-more>Show more (${(list.length - S.limit).toLocaleString()})</button>`;
-  if (!list.length) html = `<div class="empty"><h3>No matches</h3><p>Try a different search or filter.</p></div>`;
+  if (!list.length) html = banner + `<div class="empty"><h3>No matches</h3><p>Try a different search or filter.</p></div>`;
   $("list").innerHTML = html;
 }
 
 // ---------- Dashboard (home view; live data only) ----------
 function renderDash() {
-  const n = profiles.length, m = today().slice(0, 7);
-  const c30 = profiles.filter(p => { const d = daysSince(p.lastContact); return d !== null && d <= 30; }).length;
-  const never = profiles.filter(p => !p.lastContact).length;
+  const dashSet = profiles.filter(p => (S.dashChapter === "all" || p.chapter === S.dashChapter) && (S.dashAux === "all" || p.auxiliary === S.dashAux));
+  const n = dashSet.length, m = today().slice(0, 7);
+  const c30 = dashSet.filter(p => { const d = daysSince(p.lastContact); return d !== null && d <= 30; }).length;
+  const never = dashSet.filter(p => !p.lastContact).length;
+  const flagged = dashSet.filter(p => p.flag).length;
   const pct = n ? Math.round(c30 / n * 100) : 0;
-  const kids = profiles.filter(isKid), surveyed = kids.filter(k => k.survey);
+  const kids = dashSet.filter(isKid), surveyed = kids.filter(k => k.survey);
   const svPct = kids.length ? Math.round(surveyed.length / kids.length * 100) : 0;
   const TB = tabStore();
   const tbMonth = TB.filter(x => inMonth(x.date, m)).length;
   const baitMonth = TB.filter(x => x.bait && inMonth(x.baitDate, m)).length;
-  const attn = profiles.filter(p => needsWork(p) || hardship(p)).sort((a, b) => (daysSince(b.lastContact) ?? 1e9) - (daysSince(a.lastContact) ?? 1e9)).slice(0, 5);
+  const attn = dashSet.filter(p => needsWork(p) || hardship(p)).sort((a, b) => (daysSince(b.lastContact) ?? 1e9) - (daysSince(a.lastContact) ?? 1e9)).slice(0, 5);
   const months = [...Array(6)].map((_, i) => { const d = new Date(); d.setDate(15); d.setMonth(d.getMonth() - 5 + i); return d.toISOString().slice(0, 7); });
-  const monthly = months.map(mm => [new Date(mm + "-15").toLocaleDateString(undefined, { month: "short" }), new Set(profiles.filter(p => (p.log || []).some(x => inMonth(x.d, mm) && CONTACT.has(x.t))).map(p => p.id)).size]);
+  const monthly = months.map(mm => [new Date(mm + "-15").toLocaleDateString(undefined, { month: "short" }), new Set(dashSet.filter(p => (p.log || []).some(x => inMonth(x.d, mm) && CONTACT.has(x.t))).map(p => p.id)).size, mm]);
   const maxM = Math.max(1, ...monthly.map(x => x[1]));
-  const chs = chapters();
-  const byCh = chs.map(c => { const g = profiles.filter(p => p.chapter === c); const k = g.filter(p => { const d = daysSince(p.lastContact); return d !== null && d <= 30; }).length; return [c, g.length ? Math.round(k / g.length * 100) : 0]; });
+  const byChChs = [...new Set(dashSet.map(p => p.chapter).filter(Boolean))].sort();
+  const byCh = byChChs.map(c => { const g = dashSet.filter(p => p.chapter === c); const k = g.filter(p => { const d = daysSince(p.lastContact); return d !== null && d <= 30; }).length; return [c, g.length ? Math.round(k / g.length * 100) : 0]; });
   const ring = (v, size = 120) => { const r = 52, C = 2 * Math.PI * r, off = C * (1 - Math.max(0, Math.min(100, v)) / 100);
     return `<svg width="${size}" height="${size}" viewBox="0 0 120 120"><circle cx="60" cy="60" r="${r}" fill="none" stroke="rgba(148,163,184,.2)" stroke-width="10"/><circle cx="60" cy="60" r="${r}" fill="none" stroke="#22d3ee" stroke-width="10" stroke-linecap="round" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" transform="rotate(-90 60 60)"/><text x="60" y="66" text-anchor="middle" fill="#fff" font-size="26" font-weight="800">${v}%</text></svg>`; };
-  const stackRow = key => { const c = { M: 0, A: 0, I: 0, U: 0 }; profiles.forEach(p => c[RCODE[p[RF[key]]] || "U"]++);
+  const stackRow = key => { const c = { M: 0, A: 0, I: 0, U: 0 }; dashSet.forEach(p => c[RCODE[p[RF[key]]] || "U"]++);
     const col = { M: "#34d399", A: "#fbbf24", I: "#f87171", U: "rgba(148,163,184,.35)" };
-    return `<div class="dash-stack-row"><span>${{ sub: "Chanda", namaz: "Namaz", comm: "Communication" }[key]}</span><div class="dash-stack">${["M", "A", "I", "U"].map(k => `<i style="width:${n ? c[k] / n * 100 : 0}%;background:${col[k]}"></i>`).join("")}</div><b>${n ? Math.round((c.M + c.A) / n * 100) : 0}%</b></div>`; };
-  const kpi = (v, l) => `<div class="dash-tile"><b>${v}</b><span>${l}</span></div>`;
+    const val = { M: RM, A: RA, I: RI, U: "" };
+    const lab = { sub: "Chanda", namaz: "Namaz", comm: "Communication" }[key];
+    return `<div class="dash-stack-row"><span>${lab}</span><div class="dash-stack">${["M", "A", "I", "U"].map(k => `<button class="dash-seg" data-drill="rating" data-key="${key}" data-val="${esc(val[k])}" style="width:${n ? c[k] / n * 100 : 0}%;background:${col[k]}" aria-label="${lab} ${val[k] || "Not rated"}"></button>`).join("")}</div><b>${n ? Math.round((c.M + c.A) / n * 100) : 0}%</b></div>`; };
+  const kpi = (v, l, drill) => `<button class="dash-tile dash-drill" data-drill="${drill}"><b>${v}</b><span>${l}</span></button>`;
   const dateStr = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  const chs = chapters();
   $("dash").innerHTML = `<div class="dash">
     <div class="dash-kicker">Tajnid Command</div>
     ${sheetStatusHtml()}
+    <div class="dash-filters">
+      <select id="dashChapter" aria-label="Filter dashboard by halqa"><option value="all">All halqas</option>${chs.map(c => `<option value="${esc(c)}" ${c === S.dashChapter ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+      <select id="dashAux" aria-label="Filter dashboard by auxiliary">${["all", "Ansarullah", "Khuddam", "Lajna", "Atfal", "Nasirat"].map(a => `<option value="${a}" ${a === S.dashAux ? "selected" : ""}>${a === "all" ? "All auxiliaries" : a}</option>`).join("")}</select>
+    </div>
     <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:10px;margin-top:6px">
-      <div><div class="dash-big">${n.toLocaleString()}</div><div class="dash-big-label">Members</div></div>
+      <button class="dash-drill" data-drill="members" style="text-align:left"><div class="dash-big">${n.toLocaleString()}</div><div class="dash-big-label">Members</div></button>
       <div class="dash-date">${esc(dateStr)}</div>
     </div>
-    <div class="dash-panel"><h3>Contact · last 30 days</h3>
+    <button class="dash-panel dash-drill" data-drill="contacted30" style="width:100%;text-align:left"><h3>Contact · last 30 days</h3>
       <div class="dash-ringwrap">${ring(pct)}<div><div class="dash-ring-num">${c30} / ${n}</div><div class="dash-ring-sub">people contacted<br>in the last 30 days</div></div></div>
-    </div>
+    </button>
     <div class="dash-grid">
-      ${kpi(n, "Members")}${kpi(c30, "Contacted 30d")}${kpi(never, "Never contacted")}
-      ${kpi(profiles.filter(needsWork).length, "Work on")}${kpi(profiles.filter(hardship).length, "Needs help")}${kpi(profiles.filter(p => p.nauMubai).length, "Nau Mubai")}
+      ${kpi(n, "Members", "members")}${kpi(c30, "Contacted 30d", "contacted30")}${kpi(never, "Never contacted", "never")}
+      ${kpi(dashSet.filter(needsWork).length, "Work on", "workon")}${kpi(dashSet.filter(hardship).length, "Needs help", "hardship")}${kpi(dashSet.filter(p => p.nauMubai).length, "Nau Mubai", "naumubai")}
     </div>
+    ${flagged ? `<button class="dash-tile dash-drill" data-drill="flagged" style="width:100%;margin-top:8px"><b>${flagged}</b><span>Flagged — tap to view</span></button>` : ""}
     <div class="dash-grid" style="grid-template-columns:repeat(2,1fr)">
-      ${kpi(tbMonth, "Tabligh · this month")}${kpi(baitMonth, "Bai'ats · this month")}
+      ${kpi(tbMonth, "Tabligh · this month", "tabligh")}${kpi(baitMonth, "Bai'ats · this month", "tabligh")}
     </div>
     <div class="dash-panel"><h3>Contacted per month</h3>
-      ${monthly.map(([l, v]) => `<div class="dash-bar-row"><span>${esc(l)}</span><div class="dash-track"><i style="width:${v / maxM * 100}%"></i></div><b>${v}</b></div>`).join("")}
+      ${monthly.map(([l, v, mm]) => `<button class="dash-bar-row dash-drill" data-drill="month" data-month="${mm}"><span>${esc(l)}</span><div class="dash-track"><i style="width:${v / maxM * 100}%"></i></div><b>${v}</b></button>`).join("")}
     </div>
     <div class="dash-panel"><h3>Marks</h3>
       ${stackRow("sub")}${stackRow("namaz")}${stackRow("comm")}
       <div class="dash-legend"><span><i style="background:#34d399"></i>Masha'Allah</span><span><i style="background:#fbbf24"></i>Alhamdulillah</span><span><i style="background:#f87171"></i>Insha'Allah</span><span><i style="background:rgba(148,163,184,.5)"></i>Not rated</span></div>
     </div>
     ${byCh.length ? `<div class="dash-panel"><h3>Contacted 30d · by Halqa</h3>
-      ${byCh.map(([c, v]) => `<div class="dash-bar-row"><span>${esc(c)}</span><div class="dash-track"><i style="width:${v}%"></i></div><b>${v}%</b></div>`).join("")}
+      ${byCh.map(([c, v]) => `<button class="dash-bar-row dash-drill" data-drill="halqa" data-chapter="${esc(c)}"><span>${esc(c)}</span><div class="dash-track"><i style="width:${v}%"></i></div><b>${v}%</b></button>`).join("")}
     </div>` : ""}
     <div class="dash-panel"><h3>Needs attention</h3>
       ${attn.length ? `<div class="group list">${attn.map(row).join("")}</div>` : `<p>No one flagged.</p>`}
     </div>
-    <div class="dash-panel"><h3>Atfal survey</h3>
+    <button class="dash-panel dash-drill" data-drill="surveyed" style="width:100%;text-align:left"><h3>Atfal survey</h3>
       <div class="dash-ringwrap">${ring(svPct, 96)}<div><div class="dash-ring-num">${surveyed.length} / ${kids.length}</div><div class="dash-ring-sub">Atfal &amp; Nasirat<br>surveyed</div></div></div>
-    </div>
+    </button>
     <div class="dash-panel"><h3>Quick actions</h3>
       <div class="dash-actions">
         <button class="dash-act" data-dash="add">+ Add person</button>
@@ -876,7 +1057,7 @@ function viewHtml(p) {
     <div class="sec-h">Details</div>
     <div class="group">
       ${kv(isKid(p) ? "Parent mobile" : "Mobile", p.phone, digits(p.phone) && "tel:" + digits(p.phone))}${kv("Home", p.homePhone, digits(p.homePhone) && "tel:" + digits(p.homePhone))}
-      ${kv("Halqa", p.chapter)}${kv("Auxiliary", p.auxiliary)}${kv("Address", p.address)}${kv("Member ID", p.memberId)}${kv("Wasiyyat", p.wasiyyat)}
+      ${kv("Halqa", p.chapter)}${kv("Auxiliary", p.auxiliary)}${kv("Flag", p.flag ? FLAG_LABEL[p.flag] : "")}${kv("Address", p.address)}${kv("Member ID", p.memberId)}${kv("Wasiyyat", p.wasiyyat)}
       ${kv("Finances", p.financialStatus || "Not set")}
     </div>
     ${fam.length ? `<div class="sec-h">Family</div><div class="group list">${fam.map(x => `<button class="row" data-open="${x.id}">${avatar(x, 32)}<div class="row-main"><div class="row-title">${esc(x.name)}</div><div class="row-sub">${esc([x.role, auxShort(x.auxiliary)].filter(Boolean).join(" · "))}</div></div><span class="chev">${IC.chev}</span></button>`).join("")}</div>` : ""}
@@ -920,7 +1101,7 @@ function openEdit(id) {
   $("customChapterWrap").classList.toggle("hidden", $("modalChapter").value !== "__new");
   $("customChapter").value = "";
   setGroup("aux", p.auxiliary || "Ansarullah"); setAmila(!!p.isAmila); M.nm = !!p.nauMubai; $("nmBtn").textContent = M.nm ? "Yes" : "No";
-  setGroup("sub", p.subRating || ""); setGroup("namaz", p.namazRating || ""); setGroup("comm", p.commRating || ""); setGroup("fin", p.financialStatus || "");
+  setGroup("flag", p.flag || ""); setGroup("sub", p.subRating || ""); setGroup("namaz", p.namazRating || ""); setGroup("comm", p.commRating || ""); setGroup("fin", p.financialStatus || "");
   M.photo = p.avatar || ""; setAvatarPreview();
   M.kids = structuredClone(p.children || []); renderKids();
   openSheet("editSheet"); $("editSheet").querySelector(".body").scrollTop = 0;
@@ -933,7 +1114,7 @@ function saveEdit() {
   const id = $("editId").value, old = byId(id) || newProfile({});
   const rec = { ...old, name, chapter, role: $("fRole").value.trim(), phone: $("fPhone").value.trim(), homePhone: $("fHome").value.trim(),
     address: $("fAddress").value.trim(), memberId: $("fMemberId").value.trim(),
-    auxiliary: M.aux, isAmila: M.amila, nauMubai: M.nm, subRating: M.sub, namazRating: M.namaz, commRating: M.comm, financialStatus: M.fin,
+    auxiliary: M.aux, isAmila: M.amila, nauMubai: M.nm, flag: M.flag, subRating: M.sub, namazRating: M.namaz, commRating: M.comm, financialStatus: M.fin,
     children: M.kids.filter(c => (c.name || "").trim()).map(c => ({ ...c, age: c.age === "" || c.age == null ? "" : +c.age, aux: c.aux && !/^(Atfal|Nasirat)$/.test(c.aux) && c.age === "" ? c.aux : (c.gender === "Girl" ? "Nasirat" : "Atfal") })),
     dynamics: $("fDynamics").value.trim(), extraNotes: $("fNotes").value.trim(), outreach: $("fOutreach").value.trim(), avatar: M.photo };
   if (id) profiles[profiles.findIndex(p => p.id === id)] = rec; else profiles.unshift(rec);
@@ -1393,11 +1574,45 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => closeSheet(b.closest(".sheet").id));
   document.querySelectorAll(".scrim").forEach(s => s.onclick = () => closeSheet(s.parentElement.id));
 
-  let st; $("search").addEventListener("input", e => { clearTimeout(st); st = setTimeout(() => { S.search = e.target.value.toLowerCase().trim(); S.limit = 60; render(); }, 120); });
-  $("chapterFilter").onchange = e => { S.chapter = e.target.value; S.limit = 60; render(); };
+  let st; $("search").addEventListener("input", e => { clearTimeout(st); st = setTimeout(() => { S.search = e.target.value.toLowerCase().trim(); S.limit = 60; clearDrillSpecific(); if (["contacted30", "never", "surveyed"].includes(S.filter)) S.filter = "all"; render(); }, 120); });
+  $("chapterFilter").onchange = e => { S.chapter = e.target.value; S.limit = 60; clearDrillSpecific(); render(); };
   $("sortSel").onchange = e => { S.sort = e.target.value; S.limit = 60; render(); };
+  $("nearBtn").onclick = () => {
+    if (S.near) { S.near = false; GEO.loc = null; GEO.dist.clear(); if (S.sort === "nearest") S.sort = "name_asc"; $("nearBtn").textContent = "Near me"; syncFilterUI(); render(); return; }
+    if (!navigator.geolocation) { toast("Location is not available on this device"); return; }
+    $("nearBtn").textContent = "Locating you…";
+    navigator.geolocation.getCurrentPosition(pos => {
+      GEO.loc = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      S.near = true; S.sort = "nearest"; S.radius = $("radiusSel").value || "any";
+      $("nearBtn").textContent = "Near me";
+      syncFilterUI(); geocodeCurrentList();
+    }, () => { $("nearBtn").textContent = "Near me"; toast("Location permission denied — Near me is off"); }, { timeout: 10000 });
+  };
+  $("radiusSel").onchange = e => { S.radius = e.target.value; S.limit = 60; render(); scheduleGeocode(); };
+  $("selectBtn").onclick = () => setSelectMode(!S.selectMode);
+  $("routeListBtn").onclick = () => openRoute(currentList());
+  $("routeSelBtn").onclick = () => openRoute(profiles.filter(p => SEL.has(p.id)));
+  $("selAllBtn").onclick = () => { currentList().forEach(p => SEL.add(p.id)); updateSelectBar(); render(); };
+  $("selClearBtn").onclick = () => { SEL.clear(); ROUTE = { sig: "", addrs: [], idx: 0 }; updateSelectBar(); render(); };
   document.querySelectorAll("[data-dtab]").forEach(b => b.onclick = () => { S.tab = b.dataset.dtab; render(); });
   $("dash").addEventListener("click", e => {
+    const dr = e.target.closest("[data-drill]");
+    if (dr) {
+      const d = dr.dataset.drill;
+      if (d === "members") drillTo({ filter: "all" });
+      else if (d === "contacted30") drillTo({ filter: "contacted30" });
+      else if (d === "never") drillTo({ filter: "never" });
+      else if (d === "workon") drillTo({ filter: "inshallah" });
+      else if (d === "hardship") drillTo({ filter: "hardship" });
+      else if (d === "naumubai") drillTo({ filter: "nm" });
+      else if (d === "flagged") drillTo({ filter: "flagged" });
+      else if (d === "tabligh") drillTo({ tabligh: true });
+      else if (d === "month") drillTo({ filter: "all", month: dr.dataset.month });
+      else if (d === "rating") drillTo({ filter: "all", ratingKey: dr.dataset.key, ratingVal: dr.dataset.val || "" });
+      else if (d === "halqa") drillTo({ filter: "all", chapter: dr.dataset.chapter });
+      else if (d === "surveyed") drillTo({ filter: "surveyed" });
+      return;
+    }
     const b = e.target.closest("[data-dash]"); if (!b) return;
     const a = b.dataset.dash;
     if (a === "add") $("addBtn").click();
@@ -1412,17 +1627,22 @@ document.addEventListener("DOMContentLoaded", () => {
     else if (a === "gssync") syncToSheet();
     else if (a === "gsreload") gsReloadFromSheet();
   });
+  $("dash").addEventListener("change", e => {
+    if (e.target.id === "dashChapter") { S.dashChapter = e.target.value; render(); }
+    else if (e.target.id === "dashAux") { S.dashAux = e.target.value; render(); }
+  });
   $("chips").addEventListener("click", e => {
     const c = e.target.closest(".pill"); if (!c) return;
     document.querySelectorAll("#chips .pill").forEach(x => x.classList.toggle("on", x === c));
-    S.filter = c.dataset.f; S.limit = 60; S.work = "";
+    S.filter = c.dataset.f; S.limit = 60; S.work = ""; clearDrillSpecific();
     $("workChips").classList.toggle("hidden", S.filter !== "inshallah"); document.querySelectorAll("#workChips .pill").forEach(x => x.classList.toggle("on", !x.dataset.w)); render();
   });
   $("workChips").addEventListener("click", e => { const c = e.target.closest(".pill"); if (!c) return;
-    document.querySelectorAll("#workChips .pill").forEach(x => x.classList.toggle("on", x === c)); S.work = c.dataset.w; S.limit = 60; render(); });
+    document.querySelectorAll("#workChips .pill").forEach(x => x.classList.toggle("on", x === c)); S.work = c.dataset.w; S.limit = 60; clearDrillSpecific(); render(); });
 
   document.addEventListener("click", e => {
-    const o = e.target.closest("[data-open]"); if (o) { openView(o.dataset.open); return; }
+    if (e.target.closest("[data-clear-drill]")) { clearDrill(); return; }
+    const o = e.target.closest("[data-open]"); if (o) { if (S.selectMode && S.tab === "dir") { const id = o.dataset.open; SEL.has(id) ? SEL.delete(id) : SEL.add(id); updateSelectBar(); render(); return; } openView(o.dataset.open); return; }
     if (e.target.closest("[data-more]")) { S.limit += 100; render(); return; }
     const go = e.target.closest("[data-go]"); if (go) { go.dataset.go === "add" ? openEdit() : openImport(); return; }
     const g = e.target.closest("[data-group] > button"); if (g) { const grp = g.parentElement.dataset.group; setGroup(grp, g.dataset.v, grp !== "aux"); }
