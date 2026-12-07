@@ -376,6 +376,9 @@ button.dash-drill:active, .dash-tile.dash-drill:active { opacity:.65; }
       <button class="row hidden" id="gsReloadBtn"><span class="row-main">Reload from sheet</span><span class="row-sub">Download the sheet's data to this phone</span></button>
       <button class="row hidden" id="gsSignOutBtn"><span class="row-main">Sign out of Google</span><span class="row-sub" id="gsEmailMore"></span></button>
     </div>
+    <div style="height:14px"></div><div class="group">
+      <button class="row" id="gsCoordsBtn"><span class="row-main">Download coordinates for all addresses</span><span class="row-sub">Looks up every address once and saves it to the Sheet</span></button>
+    </div>
     <p class="small muted" style="padding:14px 4px 0">Install: open in Safari, then Share → Add to Home Screen. Your data stays only on this phone.</p>
   </div>
 </div></div>
@@ -440,10 +443,13 @@ const RCODE = { [RI]: "I", [RA]: "A", [RM]: "M" };
 const RF = { sub: "subRating", namaz: "namazRating", comm: "commRating" };
 const FLAG_LABEL = { moved: "Moved out", unreachable: "Unreachable", unverified: "Not confirmed in Halqa" };
 
-// ---------- Near me: distance + geocoding (on-device only) ----------
-// Addresses are text only, so each address is looked up once via Nominatim
-// (OpenStreetMap) and cached in localStorage; coordinates are never sent to
-// the Sheet. Distances are straight-line (haversine) km, in memory only.
+// ---------- Near me: distance + geocoding ----------
+// Addresses are looked up once via Nominatim (OpenStreetMap). Coordinates
+// live in three places, in priority order: (1) the member's own lat/lng,
+// synced to the Google Sheet (Members cols AC/AD) so any signed-in phone
+// downloads them with the member list; (2) the on-device cache in
+// localStorage (fast path when signed out); (3) a fresh Nominatim lookup.
+// Distances are straight-line (haversine) km, in memory only.
 const GEOKEY = "tajnid_geo_v1";
 const GEO = { loc: null, dist: new Map(), locating: false, cache: {} };
 try { GEO.cache = JSON.parse(localStorage.getItem(GEOKEY) || "{}") || {}; } catch { GEO.cache = {}; }
@@ -452,7 +458,17 @@ const geoNorm = a => String(a || "").trim().toLowerCase().replace(/\s+/g, " ").r
 const haversineKm = (la1, lo1, la2, lo2) => { const R = 6371, dLa = (la2 - la1) * Math.PI / 180, dLo = (lo2 - lo1) * Math.PI / 180;
   const h = Math.sin(dLa / 2) ** 2 + Math.cos(la1 * Math.PI / 180) * Math.cos(la2 * Math.PI / 180) * Math.sin(dLo / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(h)); };
-function geoComputeAll() { if (!GEO.loc) return; for (const p of profiles) { const c = GEO.cache[geoNorm(p.address)]; GEO.dist.set(p.id, c ? haversineKm(GEO.loc.lat, GEO.loc.lng, c.lat, c.lng) : null); } }
+// Sheet coords win over the local cache (they are the shared copy); the
+// cache is the fallback for members whose Sheet row has no coords yet.
+const geoCoordFor = p => {
+  const la = +p.lat, lo = +p.lng;
+  if (p.lat !== "" && p.lat != null && p.lng !== "" && p.lng != null && Number.isFinite(la) && Number.isFinite(lo)) return { lat: la, lng: lo };
+  return GEO.cache[geoNorm(p.address)] || null;
+};
+// Seed the on-device cache from Sheet coords (e.g. after a Sheet load), so
+// the fast path works even before any geocode pass runs.
+function geoSeedCache() { for (const p of profiles) { const c = geoCoordFor(p); if (c && p.address) GEO.cache[geoNorm(p.address)] = { ...c, at: Date.now() }; } geoSaveCache(); }
+function geoComputeAll() { if (!GEO.loc) return; for (const p of profiles) { const c = geoCoordFor(p); GEO.dist.set(p.id, c ? haversineKm(GEO.loc.lat, GEO.loc.lng, c.lat, c.lng) : null); } }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function geoLookup(addr) {
   const res = await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=" + encodeURIComponent(addr), { headers: { Accept: "application/json" } });
@@ -460,24 +476,68 @@ async function geoLookup(addr) {
   const d = await res.json();
   return d && d[0] ? { lat: +d[0].lat, lng: +d[0].lon } : null;
 }
-// Geocode every address in the current (pre-distance) list, one at a time
-// ~1.1s apart per Nominatim's usage policy, skipping cached addresses.
+// Shared geocode pass, used by Near-me and by "Download coordinates for
+// all addresses". Looks up coords for every member in `list` that has an
+// address but no coords yet (Sheet lat/lng or the on-device cache), one
+// Nominatim request at a time ~1.1s apart. Coords this phone already looked
+// up (cache) are migrated onto the members first, so they reach the Sheet
+// too — otherwise already-cached addresses would never be uploaded, only
+// freshly geocoded ones. Members are updated in memory and saved ONCE at
+// the end (or when the pass is stopped early with unsaved coords) — never
+// one save per address — so the coords reach the Sheet in a single sync.
+// `shouldStop` is checked between lookups; `onProgress(done, total)`
+// reports progress. Returns { lookedUp, migrated, total }.
+async function geocodePass(list, { shouldStop, onProgress } = {}) {
+  if (GEO.locating) return { lookedUp: 0, migrated: 0, total: 0 };
+  GEO.locating = true;
+  let geoDirty = false, lookedUp = 0, migrated = 0;
+  try {
+    for (const p of list) {
+      if ((p.lat === "" || p.lat == null) && p.address && GEO.cache[geoNorm(p.address)]) { const c = GEO.cache[geoNorm(p.address)]; p.lat = c.lat; p.lng = c.lng; geoDirty = true; migrated++; }
+    }
+    const todo = list.filter(p => p.address && p.address.trim() && !geoCoordFor(p));
+    for (let i = 0; i < todo.length; i++) {
+      if (shouldStop && shouldStop()) break;
+      if (onProgress) onProgress(i + 1, todo.length);
+      try { const c = await geoLookup(todo[i].address); if (c) { GEO.cache[geoNorm(todo[i].address)] = { ...c, at: Date.now() }; todo[i].lat = c.lat; todo[i].lng = c.lng; geoDirty = true; lookedUp++; } } catch {}
+      geoSaveCache(); geoComputeAll();
+      if (i < todo.length - 1) await sleep(1100);
+    }
+    return { lookedUp, migrated, total: todo.length };
+  } finally {
+    if (geoDirty) save(); // one save for the whole pass; scheduleSync uploads the coords to the Sheet
+    GEO.locating = false;
+  }
+}
+// Near-me: geocode the current filtered list. Needs a location; stops early
+// if Near-me is turned off mid-pass.
 async function geocodeCurrentList() {
   if (!GEO.loc || GEO.locating) return;
-  const todo = profiles.filter(p => matches(p, true) && p.address && p.address.trim() && !GEO.cache[geoNorm(p.address)]);
-  if (!todo.length) { geoComputeAll(); render(); return; }
-  GEO.locating = true;
   const btn = $("nearBtn");
-  for (let i = 0; i < todo.length; i++) {
-    if (!S.near) break;
-    if (btn) btn.textContent = `Locating ${i + 1}/${todo.length}…`;
-    try { const c = await geoLookup(todo[i].address); if (c) GEO.cache[geoNorm(todo[i].address)] = { ...c, at: Date.now() }; } catch {}
-    geoSaveCache(); geoComputeAll();
-    if (i < todo.length - 1) await sleep(1100);
-  }
-  GEO.locating = false;
+  await geocodePass(profiles.filter(p => matches(p, true)), {
+    shouldStop: () => !S.near,
+    onProgress: (i, n) => { if (btn) btn.textContent = `Locating ${i}/${n}…`; }
+  });
   if (btn) btn.textContent = "Near me";
-  render();
+  geoComputeAll(); render();
+}
+// More menu: download coordinates for ALL addresses. Needs no location
+// permission and does not turn on Near-me. Runs over every member with an
+// address (not just the filtered list) and keeps running in the background
+// if the menu is closed mid-run — the pass holds its own state, not the menu.
+async function downloadAllCoords() {
+  if (GEO.locating) { toast("Already looking up addresses — please wait"); return; }
+  const list = profiles.filter(p => p.address && p.address.trim());
+  if (!list.length) { toast("No addresses to look up"); return; }
+  const missing = list.filter(p => !geoCoordFor(p)).length;
+  const cacheOnly = list.some(p => (p.lat === "" || p.lat == null) && GEO.cache[geoNorm(p.address)]);
+  if (!missing && !cacheOnly) { toast("All addresses already had coordinates"); return; }
+  closeSheet("moreSheet");
+  toast("Looking up addresses…");
+  const res = await geocodePass(list, { onProgress: (i, n) => toast(`Looking up ${i} of ${n}…`) });
+  const saved = res.lookedUp + res.migrated;
+  geoComputeAll(); render();
+  toast(saved ? (gToken ? `Saved coordinates for ${saved} address${saved === 1 ? "" : "es"}` : `Saved coordinates for ${saved} address${saved === 1 ? "" : "es"} on this phone`) : "All addresses already had coordinates");
 }
 let geoTimer = null;
 function scheduleGeocode() { if (!S.near || !GEO.loc) return; clearTimeout(geoTimer); geoTimer = setTimeout(geocodeCurrentList, 400); }
@@ -497,9 +557,9 @@ const GOOGLE_SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
 const GSKEY = "tajnid_google_session"; // {token, email, expires_at}
 const GSHASHKEY = "tajnid_last_sheet_hash"; // {sheet, local, at} — hashes only, never member data
 const GSLASTSYNCKEY = "tajnid_last_sync_at"; // ms timestamp of the last successful sync
-const MEMBER_COLS = ["id","name","role","phone","homePhone","address","memberId","wasiyyat","familyId","chapter","auxiliary","isAmila","nauMubai","subRating","namazRating","commRating","financialStatus","lastContact","twh","dynamics","extraNotes","outreach","avatar","log_json","children_json","survey_json","parentId","flag"];
+const MEMBER_COLS = ["id","name","role","phone","homePhone","address","memberId","wasiyyat","familyId","chapter","auxiliary","isAmila","nauMubai","subRating","namazRating","commRating","financialStatus","lastContact","twh","dynamics","extraNotes","outreach","avatar","log_json","children_json","survey_json","parentId","flag","lat","lng"];
 const TABLIGH_COLS = ["id","name","phone","date","type","where","bait","baitDate","notes","pid","log_json"];
-const MEMBER_RANGE = "Members!A2:AB", TABLIGH_RANGE = "Tabligh!A2:K";
+const MEMBER_RANGE = "Members!A2:AD", TABLIGH_RANGE = "Tabligh!A2:K";
 let gToken = null, gEmail = "", gSyncState = "local"; // local | loading | syncing | synced | error
 let gTokenClient = null, gSyncTimer = null, gSyncInFlight = false, gSyncQueued = false;
 let gPollTimer = null, gConflictShown = false;
@@ -516,12 +576,14 @@ let gSuppressLoad = false; // true while a 401 refresh is fetching a new token (
 const gsBool = v => v === "TRUE" || v === true || v === "true";
 const gsJson = (v, fb) => { try { const x = JSON.parse(v || ""); return x ?? fb; } catch { return fb; } };
 const gsStr = v => v == null ? "" : String(v);
+const gsNum = v => { const s = String(v ?? "").trim(); if (!s) return ""; const n = +s; return Number.isFinite(n) ? n : ""; }; // Sheet lat/lng: a number, or "" when missing (blank must stay blank, not 0)
+const gsCoord = v => (v === "" || v == null || !Number.isFinite(+v)) ? "" : +v; // write coords back as numbers, never NaN
 function rowToProfile(r) {
   const o = {}; MEMBER_COLS.forEach((k, i) => o[k] = gsStr(r[i]));
-  return { id: o.id || uid(), name: o.name, role: o.role, phone: o.phone, homePhone: o.homePhone, address: o.address, memberId: o.memberId, wasiyyat: o.wasiyyat, familyId: o.familyId, chapter: o.chapter, auxiliary: o.auxiliary || "Ansarullah", isAmila: gsBool(o.isAmila), nauMubai: gsBool(o.nauMubai), subRating: o.subRating, namazRating: o.namazRating, commRating: o.commRating, financialStatus: o.financialStatus, lastContact: o.lastContact, twh: o.twh, dynamics: o.dynamics, extraNotes: o.extraNotes, outreach: o.outreach, avatar: o.avatar, log: gsJson(o.log_json, []), children: gsJson(o.children_json, []), parentId: o.parentId, flag: o.flag || "", ...(Object.keys(gsJson(o.survey_json, {})).length ? { survey: gsJson(o.survey_json, {}) } : {}) };
+  return { id: o.id || uid(), name: o.name, role: o.role, phone: o.phone, homePhone: o.homePhone, address: o.address, memberId: o.memberId, wasiyyat: o.wasiyyat, familyId: o.familyId, chapter: o.chapter, auxiliary: o.auxiliary || "Ansarullah", isAmila: gsBool(o.isAmila), nauMubai: gsBool(o.nauMubai), subRating: o.subRating, namazRating: o.namazRating, commRating: o.commRating, financialStatus: o.financialStatus, lastContact: o.lastContact, twh: o.twh, dynamics: o.dynamics, extraNotes: o.extraNotes, outreach: o.outreach, avatar: o.avatar, log: gsJson(o.log_json, []), children: gsJson(o.children_json, []), parentId: o.parentId, flag: o.flag || "", lat: gsNum(o.lat), lng: gsNum(o.lng), ...(Object.keys(gsJson(o.survey_json, {})).length ? { survey: gsJson(o.survey_json, {}) } : {}) };
 }
 function profileToRow(p) {
-  return [p.id, p.name, p.role, p.phone, p.homePhone, p.address, p.memberId, p.wasiyyat, p.familyId, p.chapter, p.auxiliary, p.isAmila ? "TRUE" : "FALSE", p.nauMubai ? "TRUE" : "FALSE", p.subRating, p.namazRating, p.commRating, p.financialStatus, p.lastContact, p.twh || "", p.dynamics, p.extraNotes, p.outreach, p.avatar || "", JSON.stringify(p.log || []), JSON.stringify(p.children || []), JSON.stringify(p.survey || {}), p.parentId || "", p.flag || ""];
+  return [p.id, p.name, p.role, p.phone, p.homePhone, p.address, p.memberId, p.wasiyyat, p.familyId, p.chapter, p.auxiliary, p.isAmila ? "TRUE" : "FALSE", p.nauMubai ? "TRUE" : "FALSE", p.subRating, p.namazRating, p.commRating, p.financialStatus, p.lastContact, p.twh || "", p.dynamics, p.extraNotes, p.outreach, p.avatar || "", JSON.stringify(p.log || []), JSON.stringify(p.children || []), JSON.stringify(p.survey || {}), p.parentId || "", p.flag || "", gsCoord(p.lat), gsCoord(p.lng)];
 }
 function rowToTabligh(r) {
   const o = {}; TABLIGH_COLS.forEach((k, i) => o[k] = gsStr(r[i]));
@@ -572,12 +634,26 @@ async function sheetWrite(range, values) {
   if (!values.length) return;
   await gApi("/values/" + encodeURIComponent(range) + "?valueInputOption=RAW", { method: "PUT", body: JSON.stringify({ range, majorDimension: "ROWS", values }) });
 }
+async function sheetUpdate(range, values) { // PUT without clearing (used for the lat/lng header cells only)
+  await gApi("/values/" + encodeURIComponent(range) + "?valueInputOption=RAW", { method: "PUT", body: JSON.stringify({ range, majorDimension: "ROWS", values }) });
+}
+// Label the new lat/lng columns (AC/AD) — only if both header cells are
+// empty, so an existing header is never overwritten. Headers are cosmetic:
+// any failure here is swallowed and never fails a sync.
+async function gsEnsureLatLngHeaders() {
+  try {
+    const h = await sheetGet("Members!A1:AD1");
+    const row = (h && h[0]) || [];
+    if (!row[28] && !row[29]) await sheetUpdate("Members!AC1:AD1", [["lat", "lng"]]);
+  } catch {}
+}
 function gsShowConflict() { gConflictShown = true; const c = $("gsConflict"); if (c) c.classList.remove("hidden"); }
 function gsHideConflict() { gConflictShown = false; const c = $("gsConflict"); if (c) c.classList.add("hidden"); }
 // Apply sheet rows to this phone (used by load and by auto-reload). Updates the
 // sync snapshot so the next check sees sheet and phone as in agreement.
 function gsApplySheetRows(mRows, tRows) {
   profiles = mRows.filter(r => r && r[1]).map(rowToProfile);
+  geoSeedCache(); // Sheet coords straight into the on-device cache: distances work with no geocode pass
   migrateKids();
   try { localStorage.setItem(KEY, JSON.stringify(profiles)); } catch {}
   try { localStorage.setItem(TBKEY, JSON.stringify(tRows.map(rowToTabligh))); } catch {}
@@ -643,6 +719,7 @@ async function syncToSheet(force) {
     const mRows = profiles.map(profileToRow), tRows = tabStore().map(tablighToRow);
     await sheetWrite(MEMBER_RANGE, mRows);
     await sheetWrite(TABLIGH_RANGE, tRows);
+    await gsEnsureLatLngHeaders(); // labels AC/AD only when both are empty; never touches data rows
     gsMarkSynced(mRows, tRows);
     setSyncStatus("synced");
   } catch (e) { setSyncStatus("error"); toast("Google Sheets sync failed — your data is still saved on this phone."); }
@@ -722,7 +799,7 @@ const M = { nm: false, aux: "Ansarullah", amila: false, sub: "", namaz: "", comm
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2600); }
 
 // ---------- Storage ----------
-function load() { try { profiles = JSON.parse(localStorage.getItem(KEY) || "[]"); } catch { profiles = []; } migrateKids(); }
+function load() { try { profiles = JSON.parse(localStorage.getItem(KEY) || "[]"); } catch { profiles = []; } geoSeedCache(); migrateKids(); }
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(profiles)); scheduleSync(); return true; }
   catch { toast("Phone storage is full. Save a backup, then remove some photos."); return false; }
@@ -731,7 +808,7 @@ const byId = id => profiles.find(p => p.id === id);
 function newProfile(f) {
   return { id: uid(), name: "", role: "", phone: "", homePhone: "", address: "", memberId: "", wasiyyat: "", familyId: "", chapter: "",
     auxiliary: "Ansarullah", isAmila: false, subRating: "", namazRating: "", commRating: "", financialStatus: "",
-    children: [], dynamics: "", extraNotes: "", outreach: "", avatar: "", lastContact: "", ...f };
+    children: [], dynamics: "", extraNotes: "", outreach: "", avatar: "", lastContact: "", lat: "", lng: "", ...f };
 }
 
 // ---------- Helpers ----------
@@ -1117,6 +1194,7 @@ function saveEdit() {
     auxiliary: M.aux, isAmila: M.amila, nauMubai: M.nm, flag: M.flag, subRating: M.sub, namazRating: M.namaz, commRating: M.comm, financialStatus: M.fin,
     children: M.kids.filter(c => (c.name || "").trim()).map(c => ({ ...c, age: c.age === "" || c.age == null ? "" : +c.age, aux: c.aux && !/^(Atfal|Nasirat)$/.test(c.aux) && c.age === "" ? c.aux : (c.gender === "Girl" ? "Nasirat" : "Atfal") })),
     dynamics: $("fDynamics").value.trim(), extraNotes: $("fNotes").value.trim(), outreach: $("fOutreach").value.trim(), avatar: M.photo };
+  if ((old.address || "") !== rec.address) { rec.lat = ""; rec.lng = ""; } // address changed: old coords point at the old house
   if (id) profiles[profiles.findIndex(p => p.id === id)] = rec; else profiles.unshift(rec);
   if (!save()) return;
   closeSheet("editSheet"); refresh();
@@ -1253,7 +1331,9 @@ function runImport() {
   for (const it of parsed) {
     const ex = map.get(pkey(it));
     if (ex) {
+      const oldAddr = ex.address;
       for (const f of ["chapter", "address", "familyId", "memberId", "wasiyyat", "homePhone", "phone"]) if (it[f]) ex[f] = it[f];
+      if (it.address && ex.address !== oldAddr) { ex.lat = ""; ex.lng = ""; } // imported address changed: old coords are stale
       if (!ex.role && it.role) ex.role = it.role;
       if (it.children.length && !(ex.children || []).length) ex.children = it.children;
       upd++;
@@ -1312,7 +1392,7 @@ function migrateKids() {
       if (have.has(key)) { const ex = profiles.find(k => isKid(k) && (k.familyId || "") + "|" + k.name.toLowerCase().trim() === key); if (ex) c.pid = ex.id; continue; }
       if (!made && !localStorage.getItem("tajnid_backup_before_kids")) { try { localStorage.setItem("tajnid_backup_before_kids", JSON.stringify(profiles)); } catch {} }
       const k = newProfile({ name: c.name.trim(), auxiliary: aux, role: (aux === "Nasirat" ? "Daughter of " : "Son of ") + par.name, chapter: par.chapter, address: par.address,
-        phone: par.phone || "", homePhone: par.homePhone || "", familyId: par.familyId || par.id, parentId: par.id, namazRating: c.rating || "", outreach: c.concern || "" });
+        phone: par.phone || "", homePhone: par.homePhone || "", familyId: par.familyId || par.id, parentId: par.id, namazRating: c.rating || "", outreach: c.concern || "", lat: par.lat || "", lng: par.lng || "" }); // same address as the parent, so the parent's coords apply
       c.pid = k.id; if (!par.familyId) par.familyId = par.id;
       profiles.push(k); have.add(key); made++;
     }
@@ -1558,6 +1638,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("gsSignOutBtn").onclick = () => { closeSheet("moreSheet"); signOutGoogle(); };
   $("gsSyncNowBtn").onclick = () => { closeSheet("moreSheet"); syncToSheet(); };
   $("gsReloadBtn").onclick = () => { closeSheet("moreSheet"); gsReloadFromSheet(); };
+  $("gsCoordsBtn").onclick = () => { downloadAllCoords(); };
   $("gsConflictReload").onclick = () => { gsHideConflict(); loadFromSheet(null, { forceEmptyWipe: true }); };
   $("gsConflictKeep").onclick = () => { gsKeepPhoneData(); };
   navigator.storage?.persist?.();
