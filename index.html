@@ -378,6 +378,7 @@ button.dash-drill:active, .dash-tile.dash-drill:active { opacity:.65; }
     </div>
     <div style="height:14px"></div><div class="group">
       <button class="row" id="gsCoordsBtn"><span class="row-main">Download coordinates for all addresses</span><span class="row-sub">Looks up every address once and saves it to the Sheet</span></button>
+      <button class="row" id="gsRecheckBtn"><span class="row-main">Re-check saved coordinates</span><span class="row-sub">Clears saved coordinates and looks them all up again with the new checks</span></button>
     </div>
     <p class="small muted" style="padding:14px 4px 0">Install: open in Safari, then Share → Add to Home Screen. Your data stays only on this phone.</p>
   </div>
@@ -444,28 +445,34 @@ const RF = { sub: "subRating", namaz: "namazRating", comm: "commRating" };
 const FLAG_LABEL = { moved: "Moved out", unreachable: "Unreachable", unverified: "Not confirmed in Halqa" };
 
 // ---------- Near me: distance + geocoding ----------
-// Addresses are looked up once via Photon (Komoot, GeoJSON) with Nominatim
-// (OpenStreetMap) as fallback — Nominatim alone returns nothing for many
-// complete Canadian addresses, Photon finds them. Coordinates live in
-// three places, in priority order: (1) the member's own lat/lng, synced to
-// the Google Sheet (Members cols AC/AD) so any signed-in phone downloads
-// them with the member list; (2) the on-device cache in localStorage (fast
-// path when signed out); (3) a fresh lookup. Only results validated as
-// Canadian are ever accepted — a postcode alone can match anywhere in the
-// world, so a postcode-only result must also be in Ontario. Distances are
-// straight-line (haversine) km, in memory only.
+// Addresses are looked up once per distinct address, in order Photon
+// (Komoot, GeoJSON) → NRCan Geolocation (Canada, no key) → Nominatim
+// (OpenStreetMap). No single source is trusted: Nominatim returns nothing
+// for many complete Canadian addresses, Photon sometimes returns a
+// same-name street in another city, and NRCan's top hit has been the right
+// number on the wrong street — so every candidate is strictly validated
+// against the address itself (country, province, street name + type, house
+// number, city) and only the first passing candidate is saved. A wrong pin
+// is worse than no pin, so an address no source can validate stays
+// "Not located yet". Coordinates live in three places, in priority order:
+// (1) the member's own lat/lng, synced to the Google Sheet (Members cols
+// AC/AD) so any signed-in phone downloads them with the member list; (2)
+// the on-device cache in localStorage (fast path when signed out); (3) a
+// fresh lookup. Distances are straight-line (haversine) km, in memory only.
 const GEOKEY = "tajnid_geo_v1";
-const GEO = { loc: null, dist: new Map(), locating: false, cache: {}, dirty: false };
+const GEO = { loc: null, dist: new Map(), locating: false, cache: {}, dirty: false, locTried: false };
 try { GEO.cache = JSON.parse(localStorage.getItem(GEOKEY) || "{}") || {}; } catch { GEO.cache = {}; }
 const geoSaveCache = () => { try { localStorage.setItem(GEOKEY, JSON.stringify(GEO.cache)); } catch {} };
-// Negative-cache entries from before the Photon switch carry no geo marker
-// and are stale — the new geocoder must retry them once, not keep skipping
-// them. Good coords from the old era are kept (they are real coords).
-// New failed entries are stamped geo:"photon" (see geocodePass).
-for (const k of Object.keys(GEO.cache)) { const e = GEO.cache[k]; if (e && e.failed && e.geo !== "photon") delete GEO.cache[k]; }
+const GEO_MARKER = "v2"; // stamped on every cache entry the validated geocoder writes
+// Cache entries from before strict validation carry no geo marker and are
+// untrusted — a wrong-city result could have been saved under the right
+// address (e.g. a Guelph house under a Woodbridge address). Drop them all
+// at load so they are re-looked-up with the new checks; entries saved by
+// the validated geocoder are stamped geo:"v2" (see geocodePass).
+for (const k of Object.keys(GEO.cache)) { const e = GEO.cache[k]; if (!e || e.geo !== GEO_MARKER) delete GEO.cache[k]; }
 geoSaveCache();
-// True only for a failed entry made by the current (Photon) geocoder.
-const geoIsFailed = e => !!(e && e.failed && e.geo === "photon");
+// True only for a failed entry made by the validated geocoder.
+const geoIsFailed = e => !!(e && e.failed && e.geo === GEO_MARKER);
 const geoNorm = a => String(a || "").trim().toLowerCase().replace(/\s+/g, " ").replace(/,\s*canada$/, "");
 const haversineKm = (la1, lo1, la2, lo2) => { const R = 6371, dLa = (la2 - la1) * Math.PI / 180, dLo = (lo2 - lo1) * Math.PI / 180;
   const h = Math.sin(dLa / 2) ** 2 + Math.cos(la1 * Math.PI / 180) * Math.cos(la2 * Math.PI / 180) * Math.sin(dLo / 2) ** 2;
@@ -481,44 +488,187 @@ const geoCoordFor = p => {
 };
 // Seed the on-device cache from Sheet coords (e.g. after a Sheet load), so
 // the fast path works even before any geocode pass runs.
-function geoSeedCache() { for (const p of profiles) { const c = geoCoordFor(p); if (c && p.address) GEO.cache[geoNorm(p.address)] = { ...c, at: Date.now() }; } geoSaveCache(); }
+function geoSeedCache() { for (const p of profiles) { const c = geoCoordFor(p); if (c && p.address) GEO.cache[geoNorm(p.address)] = { ...c, at: Date.now(), geo: "sheet" }; } geoSaveCache(); }
 function geoComputeAll() { if (!GEO.loc) return; for (const p of profiles) { const c = geoCoordFor(p); GEO.dist.set(p.id, c ? haversineKm(GEO.loc.lat, GEO.loc.lng, c.lat, c.lng) : null); } }
+// Location for the always-on distance column: ask once at startup so the
+// list can show distances without Near-me on. Never re-prompts: a denied
+// or failed attempt is remembered (GEO.locTried) and rows simply show no
+// distance. Near-me still requests a fresh fix when turned on.
+function requestLocOnce() {
+  if (GEO.locTried || GEO.loc || !navigator.geolocation) return;
+  GEO.locTried = true;
+  navigator.geolocation.getCurrentPosition(pos => {
+    GEO.loc = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+    geoComputeAll(); render();
+  }, () => { toast("Location permission denied — distances will not show"); }, { timeout: 10000 });
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const CA_POSTCODE = /[A-Za-z]\d[A-Za-z]\s?\d[A-Za-z]\d/;
-// Photon (Komoot) — GeoJSON, coordinates are [lng, lat]. Accept only a
-// result in Canada (countrycode "CA"); for a postcode-only query also
-// require Ontario, since a postcode alone can match the wrong place.
-async function geoPhoton(q, ontarioOnly) {
-  try {
-    const res = await fetch("https://photon.komoot.io/api/?q=" + encodeURIComponent(q) + "&limit=1");
-    if (!res.ok) return null;
-    const d = await res.json();
-    const f = d && d.features && d.features[0];
-    if (!f || !f.geometry || !Array.isArray(f.geometry.coordinates)) return null;
-    const props = f.properties || {};
-    if ((props.countrycode || "").toLowerCase() !== "ca") return null;
-    if (ontarioOnly && !((props.state || "") === "Ontario" || (props.statecode || "").toUpperCase() === "ON")) return null;
-    const lng = f.geometry.coordinates[0], lat = f.geometry.coordinates[1];
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-    return { lat, lng };
-  } catch { return null; }
+// --- Strict result validation: a wrong pin is worse than no pin. ---
+// Every geocoder is checked the same way, because each has been caught
+// returning the wrong house: Photon returned nothing for some addresses and
+// a same-name street in another city for others; NRCan's top hit for a
+// Woodbridge address was a same-name street in Guelph (~90 km away), and
+// for another it was the right number on the wrong street. So the FIRST
+// result is never trusted — up to 5 candidates are scanned and the first
+// one that passes ALL of these is used:
+//   · country is Canada, and the province in the address (ON/Ontario…)
+//     matches the result's province — a result must stay inside the
+//     boundaries the address itself names;
+//   · the street's core name matches AND the street type matches after
+//     normalising abbreviations (Dr = Drive, but Walk ≠ Drive);
+//   · the house number matches when both sides have one;
+//   · the city matches (Woodbridge counts as Vaughan — same city), unless
+//     street + house number + postcode all match exactly;
+//   · a postcode mismatch alone NEVER rejects a result (postcodes on file
+//     are sometimes wrong) — it only ever helps confirm a different city.
+const GEO_PROVINCES = { on: "Ontario", ontario: "Ontario", qc: "Quebec", quebec: "Quebec", bc: "British Columbia", "british columbia": "British Columbia", ab: "Alberta", alberta: "Alberta", mb: "Manitoba", manitoba: "Manitoba", sk: "Saskatchewan", saskatchewan: "Saskatchewan", ns: "Nova Scotia", "nova scotia": "Nova Scotia", nb: "New Brunswick", "new brunswick": "New Brunswick", nl: "Newfoundland and Labrador", "newfoundland and labrador": "Newfoundland and Labrador", pe: "Prince Edward Island", "prince edward island": "Prince Edward Island", yt: "Yukon", yukon: "Yukon", nt: "Northwest Territories", "northwest territories": "Northwest Territories", nu: "Nunavut", nunavut: "Nunavut" };
+const GEO_STREET_TYPES = { dr: "drive", drive: "drive", ave: "avenue", avenue: "avenue", av: "avenue", st: "street", street: "street", str: "street", rd: "road", road: "road", cres: "crescent", crescent: "crescent", blvd: "boulevard", boulevard: "boulevard", ct: "court", court: "court", ln: "lane", lane: "lane", walk: "walk", way: "way", terr: "terrace", terrace: "terrace", pl: "place", place: "place", sq: "square", square: "square", hwy: "highway", highway: "highway", cir: "circle", circle: "circle", trl: "trail", trail: "trail" };
+const GEO_CITY_ALIASES = { woodbridge: ["woodbridge", "vaughan"], vaughan: ["woodbridge", "vaughan"] };
+const geoDigits = v => String(v ?? "").replace(/\D/g, "");
+const geoNormPostcode = pc => String(pc || "").toUpperCase().replace(/\s+/g, "");
+const geoNormCity = c => String(c || "").toLowerCase().replace(/^(city|town|village)\s+of\s+/i, "").replace(/[^a-z ]/g, " ").trim().replace(/\s+/g, " ");
+// Province from a text fragment (a comma segment or a title tail):
+// the whole fragment, or its first word, looked up in GEO_PROVINCES.
+function geoProvinceFromText(t) {
+  const s = String(t || "").trim().toLowerCase().replace(/[^a-z ]/g, " ").trim().replace(/\s+/g, " ");
+  if (GEO_PROVINCES[s]) return GEO_PROVINCES[s];
+  const first = s.split(/\s+/)[0];
+  return GEO_PROVINCES[first] || "";
 }
-// Nominatim fallback — same query as before. Accept only a result that is
-// plausibly Canadian; for a postcode-only query also require Ontario.
-async function geoNominatim(q, ontarioOnly) {
+// Parse "11 Example Dr" / "Example Drive" / "91 Sample Ave" into
+// { num, core, type } with the street type normalised.
+function geoParseStreet(seg) {
+  const words = String(seg || "").toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter(Boolean);
+  let num = "";
+  if (words.length && /^\d/.test(words[0])) num = geoDigits(words.shift());
+  if (!words.length) return { num, core: "", type: "" };
+  const last = words[words.length - 1];
+  const type = GEO_STREET_TYPES[last] || "";
+  if (type) words.pop();
+  return { num, core: words.join(" "), type };
+}
+// Parse a full address into what validation needs.
+function geoParseAddress(addr) {
+  const segs = String(addr || "").split(",").map(s => s.trim()).filter(Boolean);
+  const street = geoParseStreet(segs[0] || "");
+  let province = "";
+  for (const s of segs) { const p = geoProvinceFromText(s); if (p) { province = p; break; } }
+  const city = segs[1] ? geoNormCity(segs[1]) : "";
+  const pc = (String(addr || "").match(CA_POSTCODE) || [])[0] || "";
+  return { num: street.num, street, city, province, postcode: geoNormPostcode(pc) };
+}
+// One normalised result from any source:
+// { lat, lng, country, state, city, street, housenumber, postcode, kind }
+// kind is "street" | "postcode" | "place"; state is the province name
+// ("Ontario") or "" when the source gives none.
+function geoValidateResult(r, a, opts = {}) {
+  if (!r || !Number.isFinite(r.lat) || !Number.isFinite(r.lng)) return false;
+  if ((r.country || "").toUpperCase() !== "CA") return false;
+  const state = r.state ? (geoProvinceFromText(r.state) || r.state) : "";
+  if (opts.postcodeOnly) {
+    // A postcode-only query is a centroid fallback: a result that carries
+    // a street is a street match for the postcode text, not a centroid,
+    // and must not slip through with the street checks skipped.
+    if (r.street) return false;
+    if (a.province && state && state !== a.province) return false;
+    if (a.postcode && r.postcode && geoNormPostcode(r.postcode) !== a.postcode) return false;
+    return true;
+  }
+  if (a.province && state && state !== a.province) return false;
+  const rs = r.street ? geoParseStreet(r.street) : { num: "", core: "", type: "" };
+  if (!rs.core) return false; // no street in the result — cannot confirm it is the house
+  if (rs.core !== a.street.core) return false;
+  if (a.street.type && rs.type && rs.type !== a.street.type) return false;
+  if (a.street.type && !rs.type) return false; // result street has no type to check against
+  const rNum = geoDigits(r.housenumber || rs.num);
+  if (a.num && rNum && rNum !== a.num) return false;
+  if (a.city && r.city) {
+    const rc = geoNormCity(r.city), ac = geoNormCity(a.city);
+    const cityOk = (GEO_CITY_ALIASES[ac] || [ac]).includes(rc);
+    if (!cityOk) {
+      // Different city: accept only if street + number + postcode ALL
+      // match exactly, with the house number present on both sides — a
+      // missing number is not a match, and a postcode alone covers a whole
+      // neighbourhood, so it cannot rescue a different city on its own.
+      const exact = rs.core === a.street.core && a.num && rNum && rNum === a.num && a.postcode && r.postcode && geoNormPostcode(r.postcode) === a.postcode;
+      if (!exact) return false;
+    }
+  }
+  return true;
+}
+// Photon (Komoot) — GeoJSON, coordinates are [lng, lat]. Up to 5
+// candidates; each is validated by the caller, never trusted as-is.
+async function geoPhoton(q) {
   try {
-    const res = await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=" + encodeURIComponent(q), { headers: { Accept: "application/json" } });
-    if (!res.ok) return null;
+    const res = await fetch("https://photon.komoot.io/api/?q=" + encodeURIComponent(q) + "&limit=5");
+    if (!res.ok) return [];
     const d = await res.json();
-    const r = d && d[0]; if (!r) return null;
-    const a = r.address || {};
-    const isCA = (r.display_name || "").includes("Canada") || (a.country_code || "").toLowerCase() === "ca";
-    if (!isCA) return null;
-    if (ontarioOnly && a.state !== "Ontario") return null;
-    const lat = +r.lat, lng = +r.lon;
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-    return { lat, lng };
-  } catch { return null; }
+    return ((d && d.features) || []).map(f => {
+      const p = f.properties || {}, c = (f.geometry && f.geometry.coordinates) || [];
+      return { lat: c[1], lng: c[0], country: (p.countrycode || "").toUpperCase(), state: p.state || "", city: p.city || "", street: p.street || "", housenumber: p.housenumber || "", postcode: p.postcode || "", kind: "street" };
+    });
+  } catch { return []; }
+}
+// NRCan Geolocation (Canada) — free, no key, Canada-only by construction.
+// Response is an array; geometry.coordinates is [lng, lat]. The title
+// carries street, city and province ("11 Example Walk, City Of Guelph,
+// Ontario"); type ends .Street / .PostalCode / .Geoname.
+async function geoNrCan(q) {
+  try {
+    const res = await fetch("https://www.geolocator.api.geo.ca/geolocation/en/locate?q=" + encodeURIComponent(q));
+    if (!res.ok) return [];
+    const d = await res.json();
+    if (!Array.isArray(d)) return [];
+    return d.map(item => {
+      const coords = (item.geometry && item.geometry.coordinates) || [];
+      const parts = String(item.title || "").split(",").map(s => s.trim());
+      const sp = geoParseStreet(parts[0] || "");
+      const type = String(item.type || "");
+      const kind = type.endsWith(".Street") ? "street" : type.endsWith(".PostalCode") ? "postcode" : "place";
+      // Only a Street result carries a street: a PostalCode result's title
+      // is the code itself ("L4H") and a Geoname's is a place name — neither
+      // is a street, and treating either as one would let a place name
+      // pass the postcode-only checks as if it were an address.
+      return { lat: coords[1], lng: coords[0], country: "CA",
+        state: parts.length ? (geoProvinceFromText(parts[parts.length - 1]) || "") : "",
+        city: parts.length > 1 ? parts[parts.length - 2] : "",
+        street: kind === "street" ? (parts[0] || "") : "", housenumber: kind === "street" ? (sp.num || "") : "", postcode: "",
+        kind, qualifier: item.qualifier || "" };
+    });
+  } catch { return []; }
+}
+const geoNrCanRank = r => r.qualifier === "INTERPOLATED_POSITION" ? 0 : r.qualifier === "INTERPOLATED_CENTROID" ? 1 : 2;
+// Nominatim fallback — same query as before, up to 5 candidates.
+async function geoNominatim(q) {
+  try {
+    const res = await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=" + encodeURIComponent(q), { headers: { Accept: "application/json" } });
+    if (!res.ok) return [];
+    const d = await res.json();
+    return (Array.isArray(d) ? d : []).map(r => {
+      const a = r.address || {};
+      return { lat: +r.lat, lng: +r.lon, country: (a.country_code || "").toUpperCase(),
+        state: a.state || "", city: a.city || a.town || a.village || "", street: a.road || "",
+        housenumber: a.house_number || "", postcode: a.postcode || "", kind: "street" };
+    });
+  } catch { return []; }
+}
+// One query variant through all three sources, in order Photon → NRCan →
+// Nominatim, taking the first candidate that passes strict validation.
+async function geoLookupVariant(q, a, postcodeOnly) {
+  const ph = await geoPhoton(q);
+  for (const r of ph) if (geoValidateResult(r, a, { postcodeOnly })) return { lat: r.lat, lng: r.lng };
+  const nr = await geoNrCan(q);
+  // Postcode-only: PostalCode results only. Geoname place names merely
+  // resemble the input and cannot be validated against a postcode, so they
+  // are never accepted as a centroid.
+  const nrCands = postcodeOnly
+    ? nr.filter(r => r.kind === "postcode")
+    : nr.filter(r => r.kind === "street").sort((x, y) => geoNrCanRank(x) - geoNrCanRank(y));
+  for (const r of nrCands) if (geoValidateResult(r, a, { postcodeOnly })) return { lat: r.lat, lng: r.lng };
+  const nm = await geoNominatim(q);
+  for (const r of nm) if (geoValidateResult(r, a, { postcodeOnly })) return { lat: r.lat, lng: r.lng };
+  return null;
 }
 // Strip the postal code: it may be wrong/outdated and it breaks matching
 // (Photon found a house by street+city that Nominatim missed with the
@@ -528,18 +678,20 @@ function geoStripPostcode(addr) {
 }
 // Progressive lookup for one address, in order: (a) the full address
 // text; (b) street + city + province (postcode stripped); (c) the postal
-// code alone as "POSTCODE, Ontario, Canada". Each attempt tries Photon
-// first, then Nominatim; ~1.1s between attempts (free demo services —
-// never parallelised). Returns the first validated Canadian result.
+// code alone as "POSTCODE, Province, Canada" — a centroid fallback, still
+// validated to be in the province the address names. Each attempt tries
+// Photon, then NRCan, then Nominatim; ~1.1s between attempts (free
+// services — never parallelised). Returns the first strictly validated
+// result, or null — a wrong pin is worse than none.
 async function geoLookup(addr) {
-  const variants = [{ q: addr, ontarioOnly: false }];
+  const a = geoParseAddress(addr);
+  const variants = [{ q: addr, postcodeOnly: false }];
   const noPc = geoStripPostcode(addr);
-  if (noPc && noPc !== addr) variants.push({ q: noPc, ontarioOnly: false });
-  const pc = (String(addr || "").match(CA_POSTCODE) || [])[0];
-  if (pc) variants.push({ q: pc.replace(/\s+/g, " ").toUpperCase() + ", Ontario, Canada", ontarioOnly: true });
+  if (noPc && noPc !== addr) variants.push({ q: noPc, postcodeOnly: false });
+  if (a.postcode) variants.push({ q: a.postcode.replace(/^(\w{3})(\w{3})$/, "$1 $2") + ", " + (a.province || "Ontario") + ", Canada", postcodeOnly: true });
   for (let i = 0; i < variants.length; i++) {
     const v = variants[i];
-    const hit = await geoPhoton(v.q, v.ontarioOnly) || await geoNominatim(v.q, v.ontarioOnly);
+    const hit = await geoLookupVariant(v.q, a, v.postcodeOnly);
     if (hit) return hit;
     if (i < variants.length - 1) await sleep(1100);
   }
@@ -558,14 +710,15 @@ window.addEventListener("pagehide", geoFlushSave);
 // address, then the coords are applied to EVERY member at that address (a
 // household of 5 is 1 lookup, not 5). Progress counts distinct addresses,
 // not members. One request at a time ~1.1s apart (free demo services —
-// never parallelised). Each lookup is Photon first, Nominatim fallback,
-// with progressive fallbacks inside geoLookup. Coords this phone already looked up
+// never parallelised). Each lookup is Photon, then NRCan, then Nominatim,
+// strictly validated, with progressive fallbacks inside geoLookup. Coords this phone already looked up
 // (cache) are migrated onto the members first, so they reach the Sheet too.
 // A lookup that finds nothing (or fails) is remembered in the cache as
-// {failed:true, geo:"photon"} and skipped on later passes — a changed
+// {failed:true, geo:"v2"} and skipped on later passes — a changed
 // address text is a new cache key, so it is retried; Sheet lat/lng always
-// wins over a failed entry (see geoCoordFor). Failed entries from before
-// the Photon switch (no geo marker) are pruned at load and retried once.
+// wins over a failed entry (see geoCoordFor). Cache entries from before
+// strict validation (no geo:"v2" marker) are pruned at load and retried
+// once, good or failed — they were never checked against the address.
 // Progress is saved in BATCHES: save() after
 // every 25 successful lookups and once more at the end / on early stop, so
 // an interrupted pass (phone locks, Safari suspends timers) keeps what it
@@ -601,12 +754,12 @@ async function geocodePass(list, { shouldStop, onProgress } = {}) {
       try { c = await geoLookup(todo[i].address); } catch {}
       const key = geoNorm(todo[i].address);
       if (c) {
-        GEO.cache[key] = { ...c, at: Date.now(), geo: "photon" };
+        GEO.cache[key] = { ...c, at: Date.now(), geo: GEO_MARKER };
         for (const p of todo[i].members) { p.lat = c.lat; p.lng = c.lng; }
         GEO.dirty = true; lookedUp++;
         if (lookedUp % 25 === 0) { if (geoFlushSave()) saves++; }
       } else {
-        GEO.cache[key] = { failed: true, at: Date.now(), geo: "photon" };
+        GEO.cache[key] = { failed: true, at: Date.now(), geo: GEO_MARKER };
         failed++;
       }
       geoSaveCache(); geoComputeAll();
@@ -671,6 +824,25 @@ async function downloadAllCoords() {
   if (res.failed) parts.push(`${res.failed} address${res.failed === 1 ? "" : "es"} could not be found — check the address`);
   if (res.failedSkipped) parts.push(`${res.failedSkipped} address${res.failedSkipped === 1 ? "" : "es"} previously could not be found`);
   toast(parts.length ? parts.join(" · ") : "All addresses already had coordinates");
+}
+// Re-check saved coordinates: the old geocoder saved some wrong pins
+// (same-name street in another city) and the ordinary download skips any
+// member who already has coords, so those wrong pins would never be
+// repaired on their own. This clears every member's lat/lng and every
+// lookup-derived cache entry, then runs the download-all pass with the
+// new strict validation, saving in batches as usual so the corrected
+// coords reach the Sheet. Nothing else about any member is touched.
+async function recheckCoords() {
+  if (GEO.locating) { toast("Already looking up addresses — please wait"); return; }
+  if (typeof confirm === "function" && !confirm("Clear all saved coordinates and look them up again with the new checks? Nothing else about any member is changed.")) return;
+  for (const p of profiles) { p.lat = ""; p.lng = ""; }
+  for (const k of Object.keys(GEO.cache)) delete GEO.cache[k];
+  geoSaveCache();
+  GEO.dist.clear(); geoComputeAll();
+  GEO.dirty = true; geoFlushSave(); // persist the cleared coords; scheduleSync uploads the cleared Sheet rows
+  closeSheet("moreSheet");
+  toast("Cleared saved coordinates — looking them up again…");
+  await downloadAllCoords();
 }
 let geoTimer = null;
 function scheduleGeocode() { if (!S.near || !GEO.loc) return; clearTimeout(geoTimer); geoTimer = setTimeout(geocodeCurrentList, 400); }
@@ -787,6 +959,7 @@ function gsHideConflict() { gConflictShown = false; const c = $("gsConflict"); i
 function gsApplySheetRows(mRows, tRows) {
   profiles = mRows.filter(r => r && r[1]).map(rowToProfile);
   geoSeedCache(); // Sheet coords straight into the on-device cache: distances work with no geocode pass
+  geoComputeAll(); // keep the distance column right after a Sheet reload
   migrateKids();
   try { localStorage.setItem(KEY, JSON.stringify(profiles)); } catch {}
   try { localStorage.setItem(TBKEY, JSON.stringify(tRows.map(rowToTabligh))); } catch {}
@@ -934,7 +1107,7 @@ function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add
 // ---------- Storage ----------
 function load() { try { profiles = JSON.parse(localStorage.getItem(KEY) || "[]"); } catch { profiles = []; } geoSeedCache(); migrateKids(); }
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(profiles)); scheduleSync(); return true; }
+  try { localStorage.setItem(KEY, JSON.stringify(profiles)); geoComputeAll(); scheduleSync(); return true; }
   catch { toast("Phone storage is full. Save a backup, then remove some photos."); return false; }
 }
 const byId = id => profiles.find(p => p.id === id);
@@ -1027,10 +1200,11 @@ function row(p) {
   if (hardship(p)) tags.push(`<span class="tag red">${p.financialStatus === "Urgent Hardship" ? "Urgent" : "Needs help"}</span>`);
   if (p.flag) tags.push(`<span class="tag ${p.flag === "unverified" ? "gray" : "red"}">${esc(FLAG_LABEL[p.flag] || "Flagged")}</span>`);
   const d = daysSince(p.lastContact); if (d !== null && d > 30) tags.push(`<span class="tag gray">${d}d since contact</span>`);
-  // Near-me: a member WITH an address but no coords yet is "Not located
-  // yet" — "No address" is only for a blank address. (The old label said
-  // "No address" for every unlocated member, even with a full address.)
-  const distTxt = (S.near && S.tab === "dir") ? (GEO.dist.get(p.id) != null ? GEO.dist.get(p.id).toFixed(1) + " km" : (p.address && p.address.trim() ? "Not located yet" : "No address")) : "";
+  // Distance shows whenever the phone's location is known, whether or not
+  // Near-me is on. Without a location, no label at all (never a misleading
+  // "No address"). With a location: "X.X km", "Not located yet" (address
+  // but no coords), or "No address" (blank address).
+  const distTxt = (S.tab === "dir" && GEO.loc) ? (GEO.dist.get(p.id) != null ? GEO.dist.get(p.id).toFixed(1) + " km" : (p.address && p.address.trim() ? "Not located yet" : "No address")) : "";
   const sel = S.selectMode && S.tab === "dir" && SEL.has(p.id);
   return `<button class="row${sel ? " sel" : ""}" data-open="${p.id}">${avatar(p, 40)}
     <div class="row-main"><div class="row-title">${esc(p.name)}${p.isAmila ? '<span class="star">★</span>' : ""}</div>
@@ -1769,12 +1943,13 @@ function openPick(p, kind) {
 document.addEventListener("DOMContentLoaded", () => {
   load();
   document.querySelectorAll('[data-group="sub"],[data-group="namaz"],[data-group="comm"]').forEach(g => g.innerHTML = RATINGS.map(r => `<button data-v="${r}">${r}</button>`).join(""));
-  refresh(); backupInfo(); updateSheetStatusUI(); restoreGoogleSession();
+  refresh(); backupInfo(); updateSheetStatusUI(); restoreGoogleSession(); requestLocOnce();
   $("gsSignInBtn").onclick = () => { closeSheet("moreSheet"); signInGoogle(); };
   $("gsSignOutBtn").onclick = () => { closeSheet("moreSheet"); signOutGoogle(); };
   $("gsSyncNowBtn").onclick = () => { closeSheet("moreSheet"); syncToSheet(); };
   $("gsReloadBtn").onclick = () => { closeSheet("moreSheet"); gsReloadFromSheet(); };
   $("gsCoordsBtn").onclick = () => { downloadAllCoords(); };
+  $("gsRecheckBtn").onclick = () => { recheckCoords(); };
   $("gsConflictReload").onclick = () => { gsHideConflict(); loadFromSheet(null, { forceEmptyWipe: true }); };
   $("gsConflictKeep").onclick = () => { gsKeepPhoneData(); };
   navigator.storage?.persist?.();
@@ -1795,7 +1970,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("chapterFilter").onchange = e => { S.chapter = e.target.value; S.limit = 60; clearDrillSpecific(); render(); };
   $("sortSel").onchange = e => { S.sort = e.target.value; S.limit = 60; render(); };
   $("nearBtn").onclick = () => {
-    if (S.near) { S.near = false; GEO.loc = null; GEO.dist.clear(); if (S.sort === "nearest") S.sort = "name_asc"; $("nearBtn").textContent = "Near me"; syncFilterUI(); render(); return; }
+    if (S.near) { S.near = false; if (S.sort === "nearest") S.sort = "name_asc"; $("nearBtn").textContent = "Near me"; syncFilterUI(); render(); return; } // turning Near-me off only drops the filter/sort — the location and distances stay, so the distance column does not vanish
     if (!navigator.geolocation) { toast("Location is not available on this device"); return; }
     $("nearBtn").textContent = "Locating you…";
     navigator.geolocation.getCurrentPosition(pos => {
