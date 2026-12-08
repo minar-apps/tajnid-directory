@@ -525,8 +525,8 @@ const CA_POSTCODE = /[A-Za-z]\d[A-Za-z]\s?\d[A-Za-z]\d/;
 //   · a postcode mismatch alone NEVER rejects a result (postcodes on file
 //     are sometimes wrong) — it only ever helps confirm a different city.
 const GEO_PROVINCES = { on: "Ontario", ontario: "Ontario", qc: "Quebec", quebec: "Quebec", bc: "British Columbia", "british columbia": "British Columbia", ab: "Alberta", alberta: "Alberta", mb: "Manitoba", manitoba: "Manitoba", sk: "Saskatchewan", saskatchewan: "Saskatchewan", ns: "Nova Scotia", "nova scotia": "Nova Scotia", nb: "New Brunswick", "new brunswick": "New Brunswick", nl: "Newfoundland and Labrador", "newfoundland and labrador": "Newfoundland and Labrador", pe: "Prince Edward Island", "prince edward island": "Prince Edward Island", yt: "Yukon", yukon: "Yukon", nt: "Northwest Territories", "northwest territories": "Northwest Territories", nu: "Nunavut", nunavut: "Nunavut" };
-const GEO_STREET_TYPES = { dr: "drive", drive: "drive", ave: "avenue", avenue: "avenue", av: "avenue", st: "street", street: "street", str: "street", rd: "road", road: "road", cres: "crescent", crescent: "crescent", blvd: "boulevard", boulevard: "boulevard", ct: "court", court: "court", ln: "lane", lane: "lane", walk: "walk", way: "way", terr: "terrace", terrace: "terrace", pl: "place", place: "place", sq: "square", square: "square", hwy: "highway", highway: "highway", cir: "circle", circle: "circle", trl: "trail", trail: "trail" };
-const GEO_CITY_ALIASES = { woodbridge: ["woodbridge", "vaughan"], vaughan: ["woodbridge", "vaughan"] };
+const GEO_STREET_TYPES = { dr: "drive", drive: "drive", ave: "avenue", avenue: "avenue", av: "avenue", st: "street", street: "street", str: "street", rd: "road", road: "road", cres: "crescent", crescent: "crescent", blvd: "boulevard", boulevard: "boulevard", ct: "court", court: "court", ln: "lane", lane: "lane", walk: "walk", way: "way", terr: "terrace", terrace: "terrace", pl: "place", place: "place", sq: "square", square: "square", hwy: "highway", highway: "highway", cir: "circle", circle: "circle", trl: "trail", trail: "trail", crt: "court", tr: "trail", conc: "concession", consession: "concession", crest: "crescent", cr: "crescent", sr: "sideroad", sideroad: "sideroad", gt: "gate", gate: "gate", pkwy: "parkway", parkway: "parkway", rdg: "ridge", ridge: "ridge", vw: "view", view: "view", pt: "point", point: "point", grv: "grove", grove: "grove", hts: "heights", heights: "heights", gdns: "gardens", gardens: "gardens" };
+const GEO_CITY_ALIASES = (() => { const g = [["vaughan","woodbridge","kleinburg","maple","thornhill","concord"],["king","nobleton","schomberg","king city"],["toronto","scarborough","etobicoke","north york","east york","york"],["mississauga","streetsville","port credit"],["ottawa","kanata","nepean","orleans","barrhaven"],["hamilton","stoney creek","dundas","ancaster","waterdown"],["brampton","bramalea"],["markham","unionville"],["richmond hill","oak ridges"]]; const m = {}; for (const grp of g) for (const c of grp) m[c] = grp; return m; })();
 const geoDigits = v => String(v ?? "").replace(/\D/g, "");
 const geoNormPostcode = pc => String(pc || "").toUpperCase().replace(/\s+/g, "");
 const geoNormCity = c => String(c || "").toLowerCase().replace(/^(city|town|village)\s+of\s+/i, "").replace(/[^a-z ]/g, " ").trim().replace(/\s+/g, " ");
@@ -564,7 +564,7 @@ function geoParseAddress(addr) {
 // { lat, lng, country, state, city, street, housenumber, postcode, kind }
 // kind is "street" | "postcode" | "place"; state is the province name
 // ("Ontario") or "" when the source gives none.
-function geoValidateResult(r, a, opts = {}) {
+function geoDatasetCenter() { const lats = [], lngs = []; for (const p of (typeof profiles !== "undefined" ? profiles : [])) { const c = geoCoordFor(p); if (c && Number.isFinite(c.lat) && Number.isFinite(c.lng)) { lats.push(c.lat); lngs.push(c.lng); } } if (lats.length < 3) return GEO.loc || null; lats.sort((x, y) => x - y); lngs.sort((x, y) => x - y); const m = Math.floor(lats.length / 2); const med = arr => arr.length % 2 ? arr[m] : (arr[m - 1] + arr[m]) / 2; return { lat: med(lats), lng: med(lngs) }; } function geoValidateResult(r, a, opts = {}) {
   if (!r || !Number.isFinite(r.lat) || !Number.isFinite(r.lng)) return false;
   if ((r.country || "").toUpperCase() !== "CA") return false;
   const state = r.state ? (geoProvinceFromText(r.state) || r.state) : "";
@@ -574,7 +574,7 @@ function geoValidateResult(r, a, opts = {}) {
     // and must not slip through with the street checks skipped.
     if (r.street) return false;
     if (a.province && state && state !== a.province) return false;
-    if (a.postcode && r.postcode && geoNormPostcode(r.postcode) !== a.postcode) return false;
+    if (a.postcode && r.postcode && geoNormPostcode(r.postcode) !== a.postcode) return false; const dc = geoDatasetCenter(); if (dc && haversineKm(dc.lat, dc.lng, r.lat, r.lng) > 50) return false;
     return true;
   }
   if (a.province && state && state !== a.province) return false;
@@ -585,7 +585,7 @@ function geoValidateResult(r, a, opts = {}) {
   if (a.street.type && !rs.type) return false; // result street has no type to check against
   const rNum = geoDigits(r.housenumber || rs.num);
   if (a.num && rNum && rNum !== a.num) return false;
-  if (a.city && r.city) {
+  if (a.city && !r.city) { const dc = geoDatasetCenter(); if (dc && haversineKm(dc.lat, dc.lng, r.lat, r.lng) > 45) return false; } if (a.city && r.city) {
     const rc = geoNormCity(r.city), ac = geoNormCity(a.city);
     const cityOk = (GEO_CITY_ALIASES[ac] || [ac]).includes(rc);
     if (!cityOk) {
@@ -603,7 +603,7 @@ function geoValidateResult(r, a, opts = {}) {
 // candidates; each is validated by the caller, never trusted as-is.
 async function geoPhoton(q) {
   try {
-    const res = await fetch("https://photon.komoot.io/api/?q=" + encodeURIComponent(q) + "&limit=5");
+    const c = geoDatasetCenter(); const bias = c ? `&lat=${c.lat}&lon=${c.lng}` : ""; const res = await fetch("https://photon.komoot.io/api/?q=" + encodeURIComponent(q) + "&limit=5" + bias);
     if (!res.ok) return [];
     const d = await res.json();
     return ((d && d.features) || []).map(f => {
@@ -644,7 +644,7 @@ const geoNrCanRank = r => r.qualifier === "INTERPOLATED_POSITION" ? 0 : r.qualif
 // Nominatim fallback — same query as before, up to 5 candidates.
 async function geoNominatim(q) {
   try {
-    const res = await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=" + encodeURIComponent(q), { headers: { Accept: "application/json" } });
+    const c = geoDatasetCenter(); const vb = c ? `&viewbox=${c.lng - 0.6},${c.lat + 0.45},${c.lng + 0.6},${c.lat - 0.45}` : ""; const res = await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&addressdetails=1&countrycodes=ca" + vb + "&q=" + encodeURIComponent(q), { headers: { Accept: "application/json" } });
     if (!res.ok) return [];
     const d = await res.json();
     return (Array.isArray(d) ? d : []).map(r => {
@@ -687,12 +687,12 @@ function geoStripPostcode(addr) {
 // NRCan, then Photon, then Nominatim; ~1.1s between attempts (free
 // services — never parallelised). Returns the first strictly validated
 // result, or null — a wrong pin is worse than none.
-async function geoLookup(addr) {
+async function geoLookup(addr, opts = {}) {
   const a = geoParseAddress(addr);
-  const variants = [{ q: addr, postcodeOnly: false }];
+  const variants = [];
   const noPc = geoStripPostcode(addr);
-  if (noPc && noPc !== addr) variants.push({ q: noPc, postcodeOnly: false });
-  if (a.postcode) variants.push({ q: a.postcode.replace(/^(\w{3})(\w{3})$/, "$1 $2") + ", " + (a.province || "Ontario") + ", Canada", postcodeOnly: true });
+  if (noPc && noPc !== addr) variants.push({ q: noPc, postcodeOnly: false }); variants.push({ q: addr, postcodeOnly: false });
+  if (a.postcode && opts.allowPostcodeFallback !== false) variants.push({ q: a.postcode.replace(/^(\w{3})(\w{3})$/, "$1 $2") + ", " + (a.province || "Ontario") + ", Canada", postcodeOnly: true });
   for (let i = 0; i < variants.length; i++) {
     const v = variants[i];
     const hit = await geoLookupVariant(v.q, a, v.postcodeOnly);
@@ -878,48 +878,12 @@ async function fixWrongCoords() {
   GEO.locating = true;
   let checked = 0, suspects = 0, fixed = 0, stillWrong = 0, noCheck = 0, saves = 0;
   try {
-    // Phase 1 — screen: distinct postcodes of members who have a pin.
-    const pcMap = new Map(); // normalised postcode -> { postcode, province, members: [] }
-    for (const p of profiles) {
-      const c = geoCoordFor(p);
-      if (!c || !p.address) continue;
-      const m = String(p.address).match(CA_POSTCODE);
-      if (!m) { noCheck++; continue; }
-      const pc = geoNormPostcode(m[0]);
-      const parsed = geoParseAddress(p.address);
-      if (!pcMap.has(pc)) pcMap.set(pc, { postcode: pc, province: parsed.province || "Ontario", members: [] });
-      pcMap.get(pc).members.push(p);
-    }
-    const pcs = [...pcMap.values()];
-    const centroids = new Map();
-    for (let i = 0; i < pcs.length; i++) {
-      if (i) await sleep(1100);
-      toast(`Checking saved pins… ${i + 1} of ${pcs.length} postcodes`);
-      const cent = await geoPostcodeCentroid(pcs[i].postcode, pcs[i].province);
-      if (cent) centroids.set(pcs[i].postcode, cent);
-    }
-    // Compare each pinned member with its postcode centroid.
-    const suspectMap = new Map(); // normalised address -> { address, members: [] }
-    for (const entry of pcMap.values()) {
-      const cent = centroids.get(entry.postcode);
-      for (const p of entry.members) {
-        const c = geoCoordFor(p);
-        if (!cent || !c) { noCheck++; continue; }
-        checked++;
-        if (haversineKm(c.lat, c.lng, cent.lat, cent.lng) > 5) {
-          suspects++;
-          const key = geoNorm(p.address);
-          if (!suspectMap.has(key)) suspectMap.set(key, { address: p.address, members: [] });
-          suspectMap.get(key).members.push(p);
-        }
-      }
-    }
-    // Phase 2 — fix only the suspects, one validated lookup per address.
+    /* Phase 1 */ const dc = geoDatasetCenter(); const coordStreets = new Map(); for (const p of profiles) { const c = geoCoordFor(p); if (!c || !Number.isFinite(c.lat) || !Number.isFinite(c.lng) || !p.address) continue; const ck = `${c.lat.toFixed(4)},${c.lng.toFixed(4)}`; const st = geoParseAddress(p.address).street || geoNorm(p.address); if (!coordStreets.has(ck)) coordStreets.set(ck, new Set()); coordStreets.get(ck).add(st); } const suspectMap = new Map(); for (const p of profiles) { if (!p.address) { noCheck++; continue; } const c = geoCoordFor(p); checked++; let isSuspect = false; if (!c || !Number.isFinite(c.lat) || !Number.isFinite(c.lng)) { isSuspect = true; } else { if (dc && haversineKm(dc.lat, dc.lng, c.lat, c.lng) > 45) isSuspect = true; const sts = coordStreets.get(`${c.lat.toFixed(4)},${c.lng.toFixed(4)}`); if (sts && sts.size >= 3) isSuspect = true; } if (isSuspect) { suspects++; const key = geoNorm(p.address); if (!suspectMap.has(key)) suspectMap.set(key, { address: p.address, members: [] }); suspectMap.get(key).members.push(p); } } // Phase 2 — fix only the suspects, one validated lookup per address.
     const todo = [...suspectMap.values()];
     for (let i = 0; i < todo.length; i++) {
       toast(`Fixing wrong pins… ${i + 1} of ${todo.length} addresses`);
       let c = null;
-      try { c = await geoLookup(todo[i].address); } catch {}
+      try { c = await geoLookup(todo[i].address, { allowPostcodeFallback: false }); } catch {}
       const key = geoNorm(todo[i].address);
       if (c) {
         GEO.cache[key] = { ...c, at: Date.now(), geo: GEO_MARKER };
