@@ -64,14 +64,14 @@ main { padding-bottom: calc(40px + env(safe-area-inset-bottom)); }
 .list .row + .row::before { left: 66px; }
 .fam-view-seg { flex: none; height: 32px; align-items: center; }
 .fam-view-seg button { flex: none; padding: 0 10px; height: 28px; line-height: 28px; font-size: 13px; }
-.fam-row { display: flex; align-items: stretch; position: relative; }
-.fam-row + .fam-row::before, .fam-row + .row::before, .row + .fam-row::before, .fam-members + .fam-row::before, .fam-members + .row::before { content: ""; position: absolute; top: 0; right: 0; left: 66px; border-top: .5px solid var(--line); }
+.row.fam-head.fam-open { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.fam-members + .row::before { content: ""; position: absolute; top: 0; right: 0; left: 66px; border-top: .5px solid var(--line); }
 .fam-row > .row { flex: 1; min-width: 0; }
-.fam-toggle { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 0 12px 0 8px; font-size: 12px; font-weight: 600; color: var(--accent); position: relative; white-space: nowrap; }
-.fam-toggle::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; border-left: .5px solid var(--line); }
+.fam-toggle { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; border-radius: 12px; font-size: 12px; font-weight: 600; color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); white-space: nowrap; }
+.row.fam-head.fam-open:active { background: var(--fill); }
 .fam-toggle:active { background: var(--fill); }
 .fam-toggle-arr { display: inline-block; transition: transform .15s ease; font-size: 11px; }
-.fam-toggle[aria-expanded="true"] .fam-toggle-arr { transform: rotate(180deg); }
+.row.fam-head[aria-expanded="true"] .fam-toggle-arr { transform: rotate(180deg); }
 .fam-members { background: color-mix(in srgb, var(--fill) 45%, transparent); border-top: .5px solid var(--line); }
 .fam-members .row { padding: 8px 14px 8px 34px; min-height: 44px; }
 .fam-members .row + .row::before { left: 78px; }
@@ -1273,7 +1273,7 @@ const SORTS = {
   chapter: (a, b) => (a.chapter || "~").localeCompare(b.chapter || "~") || a.name.localeCompare(b.name),
   nearest: (a, b) => ((a.flag ? 1 : 0) - (b.flag ? 1 : 0)) || (GEO.dist.get(a.id) ?? 1e9) - (GEO.dist.get(b.id) ?? 1e9) || a.name.localeCompare(b.name)
 };
-function row(p) {
+function row(p, famOpts) {
   const tags = [];
   const k = kids14(p); if (k.length) tags.push(`<span class="tag amber">Age 14 · ${esc(k[0].name.split(" ")[0])}</span>`);
   const nr = needReasons(p).filter(x => x !== "Finances"); if (nr.length) tags.push(`<span class="tag red">Work on: ${esc(nr.join(", "))}</span>`);
@@ -1287,11 +1287,11 @@ function row(p) {
   // but no coords), or "No address" (blank address).
   const distTxt = (S.tab === "dir" && GEO.loc) ? (GEO.dist.get(p.id) != null ? GEO.dist.get(p.id).toFixed(1) + " km" : (p.address && p.address.trim() ? "Not located yet" : "No address")) : "";
   const sel = S.selectMode && S.tab === "dir" && SEL.has(p.id);
-  return `<button class="row${sel ? " sel" : ""}" data-open="${p.id}">${avatar(p, 40)}
+  const famAttrs = famOpts ? ` data-fam-toggle="${esc(famOpts.key)}" aria-expanded="${famOpts.open}"` : ""; const famCls = famOpts ? ` fam-head${famOpts.open ? " fam-open" : ""}` : ""; return `<button class="row${famCls}${sel ? " sel" : ""}" data-open="${p.id}"${famAttrs}>${avatar(p, 40)}
     <div class="row-main"><div class="row-title">${esc(p.name)}${p.isAmila ? '<span class="star">★</span>' : ""}</div>
       ${distTxt ? `<div class="row-dist">${esc(distTxt)}</div>` : ""}
       <div class="row-sub">${esc([auxShort(p.auxiliary), p.role, S.chapter === "all" && S.sort !== "chapter" ? p.chapter : ""].filter(Boolean).join(" · "))}</div>${tags.join("")}</div>
-    <div class="dots">${marks(p).map(r => `<i class="dot ${RCODE[r] || ""}"></i>`).join("")}</div>${sel ? '<span class="sel-check">✓</span>' : `<span class="chev">${IC.chev}</span>`}</button>`;
+    <div class="dots">${marks(p).map(r => `<i class="dot ${RCODE[r] || ""}"></i>`).join("")}</div>${famOpts ? `<span class="fam-toggle">+${famOpts.count} ${famOpts.count === 1 ? "member" : "members"} <span class="fam-toggle-arr">▾</span></span>${sel ? '<span class="sel-check">✓</span>' : ""}` : (sel ? '<span class="sel-check">✓</span>' : `<span class="chev">${IC.chev}</span>`)}</button>`;
 }
 function rowTags(p) {
   const tags = [];
@@ -1357,9 +1357,9 @@ function buildFamilies(allProfiles) {
   }
   return fams;
 }
-function famSubRow(m, isMatch) {
+function famSubRow(m, isMatch, isHead) {
   const sel = S.selectMode && S.tab === "dir" && SEL.has(m.id);
-  const subParts = [m.role, auxShort(m.auxiliary)].filter(Boolean).join(" · ");
+  const subParts = [m.role || (isHead ? "Head" : ""), auxShort(m.auxiliary)].filter(Boolean).join(" · ");
   return `<button class="row${sel ? " sel" : ""}${isMatch ? " fam-match" : ""}" data-open="${m.id}">${avatar(m, 32)}<div class="row-main"><div class="row-title">${esc(m.name)}${m.isAmila ? '<span class="star">★</span>' : ""}</div>${subParts ? `<div class="row-sub">${esc(subParts)}</div>` : ""}${rowTags(m)}</div><div class="dots">${marks(m).map(r => `<i class="dot ${RCODE[r] || ""}"></i>`).join("")}</div>${sel ? '<span class="sel-check">✓</span>' : `<span class="chev">${IC.chev}</span>`}</button>`;
 }
 function famUnmigRow(c, headId, isMatch) {
@@ -1375,8 +1375,8 @@ function famRowHtml(fam, matchedIds, isFiltered) {
   const hasMatchedSub = fam.others.some(m => matchedIds.has(m.id)) || !matchedIds.has(fam.head.id) || unmigMatch;
   const autoExpand = isFiltered && hasMatchedSub;
   const open = FAM_OPEN.has(fam.key) ? FAM_OPEN.get(fam.key) : autoExpand;
-  const subHtml = open ? `<div class="fam-members">${fam.others.map(m => famSubRow(m, isFiltered && matchedIds.has(m.id))).join("") + fam.unmigrated.map(c => famUnmigRow(c, fam.head.id, isFiltered && S.search && (c.name + " " + c.concern).toLowerCase().includes(S.search))).join("")}</div>` : "";
-  return `<div class="fam-row">${row(fam.head)}<button type="button" class="fam-toggle" data-fam-toggle="${esc(fam.key)}" aria-expanded="${open}">+${count} <span class="fam-toggle-arr">▾</span></button></div>${subHtml}`;
+  const subHtml = open ? `<div class="fam-members">${famSubRow(fam.head, isFiltered && matchedIds.has(fam.head.id), true) + fam.others.map(m => famSubRow(m, isFiltered && matchedIds.has(m.id))).join("") + fam.unmigrated.map(c => famUnmigRow(c, fam.head.id, isFiltered && S.search && (c.name + " " + c.concern).toLowerCase().includes(S.search))).join("")}</div>` : "";
+  return `${row(fam.head, { key: fam.key, count, open })}${subHtml}`;
 }
 // ---------- Select & route in Maps ----------
 const SEL = new Set();
@@ -2219,7 +2219,7 @@ document.addEventListener("DOMContentLoaded", () => {
     document.querySelectorAll("#workChips .pill").forEach(x => x.classList.toggle("on", x === c)); S.work = c.dataset.w; S.limit = 60; clearDrillSpecific(); render(); });
 
   document.addEventListener("click", e => {
-    const ft = e.target.closest("[data-fam-toggle]"); if (ft) { const key = ft.dataset.famToggle; FAM_OPEN.set(key, ft.getAttribute("aria-expanded") !== "true"); render(); return; }
+    const ft = e.target.closest("[data-fam-toggle]"); if (ft) { if (S.selectMode && S.tab === "dir" && ft.dataset.open) { const id = ft.dataset.open; SEL.has(id) ? SEL.delete(id) : SEL.add(id); updateSelectBar(); render(); return; } const key = ft.dataset.famToggle; FAM_OPEN.set(key, ft.getAttribute("aria-expanded") !== "true"); render(); return; }
     if (e.target.closest("[data-clear-drill]")) { clearDrill(); return; }
     const o = e.target.closest("[data-open]"); if (o) { if (S.selectMode && S.tab === "dir") { const id = o.dataset.open; SEL.has(id) ? SEL.delete(id) : SEL.add(id); updateSelectBar(); render(); return; } openView(o.dataset.open); return; }
     if (e.target.closest("[data-more]")) { S.limit += 100; render(); return; }
