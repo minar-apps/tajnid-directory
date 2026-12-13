@@ -62,8 +62,8 @@ main { padding-bottom: calc(40px + env(safe-area-inset-bottom)); }
 .row { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 10px 14px; min-height: 50px; position: relative; }
 .row + .row::before, .group > * + .kv::before, .group > * + .field-wrap::before { content: ""; position: absolute; top: 0; right: 0; left: 14px; border-top: .5px solid var(--line); }
 .list .row + .row::before { left: 66px; }
-.fam-view-seg { flex: none; height: 32px; align-items: center; }
-.fam-view-seg button { flex: none; padding: 0 10px; height: 28px; line-height: 28px; font-size: 13px; }
+.fam-view-seg { margin-top: 10px; height: 38px; align-items: center; }
+.fam-view-seg button { flex: 1; padding: 0 10px; height: 34px; line-height: 34px; font-size: 14px; touch-action: manipulation; }
 .row.fam-head.fam-open { background: color-mix(in srgb, var(--accent) 6%, transparent); }
 .fam-members + .row::before { content: ""; position: absolute; top: 0; right: 0; left: 66px; border-top: .5px solid var(--line); }
 .fam-row > .row { flex: 1; min-width: 0; }
@@ -266,8 +266,8 @@ button.dash-drill:active, .dash-tile.dash-drill:active { opacity:.65; }
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         <input id="search" type="search" placeholder="Search" autocomplete="off">
       </label>
+      <div class="seg fam-view-seg" id="viewSeg" role="group" aria-label="View mode"><button type="button" class="on" data-view="families">Families</button><button type="button" data-view="all">All Members</button></div>
       <div class="bar" id="filterBar">
-        <div class="seg fam-view-seg" id="viewSeg" role="group" aria-label="View mode"><button type="button" class="on" data-view="families">Families</button><button type="button" data-view="all">All Members</button></div>
         <select class="pill" id="chapterFilter"></select>
         <select class="pill" id="sortSel">
           <option value="name_asc">Name</option>
@@ -1373,7 +1373,7 @@ function famRowHtml(fam, matchedIds, isFiltered) {
   if (!count) return row(fam.head);
   const unmigMatch = isFiltered && S.search && fam.unmigrated.some(c => (c.name + " " + c.concern).toLowerCase().includes(S.search));
   const hasMatchedSub = fam.others.some(m => matchedIds.has(m.id)) || !matchedIds.has(fam.head.id) || unmigMatch;
-  const autoExpand = isFiltered && hasMatchedSub;
+  const autoExpand = !!(S.search && hasMatchedSub);
   const open = FAM_OPEN.has(fam.key) ? FAM_OPEN.get(fam.key) : autoExpand;
   const subHtml = open ? `<div class="fam-members">${famSubRow(fam.head, isFiltered && matchedIds.has(fam.head.id), true) + fam.others.map(m => famSubRow(m, isFiltered && matchedIds.has(m.id))).join("") + fam.unmigrated.map(c => famUnmigRow(c, fam.head.id, isFiltered && S.search && (c.name + " " + c.concern).toLowerCase().includes(S.search))).join("")}</div>` : "";
   return `${row(fam.head, { key: fam.key, count, open })}${subHtml}`;
@@ -1467,6 +1467,7 @@ function render() {
   document.querySelectorAll("[data-dtab]").forEach(b => b.classList.toggle("on", b.dataset.dtab === S.tab));
   $("searchWrap").classList.toggle("hidden", isDash);
   $("filterBar").classList.toggle("hidden", isDash);
+  $("viewSeg").classList.toggle("hidden", isDash);
   $("chips").classList.toggle("hidden", isDash);
   $("workChips").classList.toggle("hidden", isDash || S.filter !== "inshallah");
   $("list").classList.toggle("hidden", isDash);
@@ -1487,7 +1488,7 @@ function render() {
     const groups = new Map();
     for (const p of shown) { const k = S.sort === "chapter" ? (p.chapter || "No halqa") : ""; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); }
     let html = banner + `<div class="sec-h">${list.length.toLocaleString()} ${list.length === 1 ? "person" : "people"}</div>`;
-    for (const [h, ps] of groups) html += `${h ? `<div class="sec-h">${esc(h)}</div>` : ""}<div class="group list">${ps.map(row).join("")}</div>`;
+    for (const [h, ps] of groups) html += `${h ? `<div class="sec-h">${esc(h)}</div>` : ""}<div class="group list">${ps.map(p => row(p)).join("")}</div>`;
     if (list.length > S.limit) html += `<button class="more-btn" data-more>Show more (${(list.length - S.limit).toLocaleString()})</button>`;
     if (!list.length) html = banner + `<div class="empty"><h3>No matches</h3><p>Try a different search or filter.</p></div>`;
     $("list").innerHTML = html;
@@ -1568,7 +1569,7 @@ function renderDash() {
       ${byCh.map(([c, v]) => `<button class="dash-bar-row dash-drill" data-drill="halqa" data-chapter="${esc(c)}"><span>${esc(c)}</span><div class="dash-track"><i style="width:${v}%"></i></div><b>${v}%</b></button>`).join("")}
     </div>` : ""}
     <div class="dash-panel"><h3>Needs attention</h3>
-      ${attn.length ? `<div class="group list">${attn.map(row).join("")}</div>` : `<p>No one flagged.</p>`}
+      ${attn.length ? `<div class="group list">${attn.map(p => row(p)).join("")}</div>` : `<p>No one flagged.</p>`}
     </div>
     <button class="dash-panel dash-drill" data-drill="surveyed" style="width:100%;text-align:left"><h3>Atfal survey</h3>
       <div class="dash-ringwrap">${ring(svPct, 96)}<div><div class="dash-ring-num">${surveyed.length} / ${kids.length}</div><div class="dash-ring-sub">Atfal &amp; Nasirat<br>surveyed</div></div></div>
@@ -2044,7 +2045,7 @@ function renderStats() {
     <div class="sec-h">This month's activity</div><div class="group" style="padding:6px 0">${actM.length ? bars(actM) : '<p class="small muted" style="padding:8px 14px">Nothing logged yet this month.</p>'}</div>
     <div class="sec-h">% contacted in 30 days, by halqa</div><div class="group" style="padding:6px 0">${bars(byCh.map(([c, v]) => [c, v]), 100).replace(/<b>(\d+)<\/b>/g, "<b>$1%</b>")}</div>
     ${surveyed.length ? `<div class="sec-h">Atfal survey results (${surveyed.length})</div>${svq.map(([l, rows]) => `<div class="group" style="padding:6px 0;margin-bottom:8px"><div class="small muted" style="padding:4px 14px">${esc(l)}</div>${bars(rows, surveyed.length)}</div>`).join("")}` : ""}
-    <div class="sec-h">Needs attention (longest without contact)</div><div class="group list">${attn.map(row).join("") || '<p class="small muted" style="padding:10px 14px">No one flagged.</p>'}</div><div style="height:30px"></div>`;
+    <div class="sec-h">Needs attention (longest without contact)</div><div class="group list">${attn.map(p => row(p)).join("") || '<p class="small muted" style="padding:10px 14px">No one flagged.</p>'}</div><div style="height:30px"></div>`;
 }
 
 // ---------- Broadcast (WhatsApp, one tap per person) ----------
@@ -2154,7 +2155,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let st; $("search").addEventListener("input", e => { clearTimeout(st); st = setTimeout(() => { S.search = e.target.value.toLowerCase().trim(); S.limit = 60; clearDrillSpecific(); if (["contacted30", "never", "surveyed"].includes(S.filter)) S.filter = "all"; render(); }, 120); });
   $("chapterFilter").onchange = e => { S.chapter = e.target.value; S.limit = 60; clearDrillSpecific(); render(); };
   $("sortSel").onchange = e => { S.sort = e.target.value; S.limit = 60; render(); };
-  $("viewSeg").addEventListener("click", e => { const b = e.target.closest("button[data-view]"); if (!b) return; const next = b.dataset.view === "families"; if (S.groupByFamily === next) return; S.groupByFamily = next; S.limit = 60; syncFilterUI(); render(); });
+  $("viewSeg").addEventListener("click", e => { const b = e.target.closest("button[data-view]"); if (!b) return; const next = b.dataset.view === "families"; if (S.groupByFamily === next) return; S.groupByFamily = next; S.limit = 60; FAM_OPEN.clear(); syncFilterUI(); render(); });
   $("nearBtn").onclick = () => {
     if (S.near) { S.near = false; if (S.sort === "nearest") S.sort = "name_asc"; $("nearBtn").textContent = "Near me"; syncFilterUI(); render(); return; } // turning Near-me off only drops the filter/sort — the location and distances stay, so the distance column does not vanish
     if (!navigator.geolocation) { toast("Location is not available on this device"); return; }
