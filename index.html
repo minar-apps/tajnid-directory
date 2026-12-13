@@ -62,6 +62,20 @@ main { padding-bottom: calc(40px + env(safe-area-inset-bottom)); }
 .row { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 10px 14px; min-height: 50px; position: relative; }
 .row + .row::before, .group > * + .kv::before, .group > * + .field-wrap::before { content: ""; position: absolute; top: 0; right: 0; left: 14px; border-top: .5px solid var(--line); }
 .list .row + .row::before { left: 66px; }
+.fam-view-seg { flex: none; height: 32px; align-items: center; }
+.fam-view-seg button { flex: none; padding: 0 10px; height: 28px; line-height: 28px; font-size: 13px; }
+.fam-row { display: flex; align-items: stretch; position: relative; }
+.fam-row + .fam-row::before, .fam-row + .row::before, .row + .fam-row::before, .fam-members + .fam-row::before, .fam-members + .row::before { content: ""; position: absolute; top: 0; right: 0; left: 66px; border-top: .5px solid var(--line); }
+.fam-row > .row { flex: 1; min-width: 0; }
+.fam-toggle { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 0 12px 0 8px; font-size: 12px; font-weight: 600; color: var(--accent); position: relative; white-space: nowrap; }
+.fam-toggle::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; border-left: .5px solid var(--line); }
+.fam-toggle:active { background: var(--fill); }
+.fam-toggle-arr { display: inline-block; transition: transform .15s ease; font-size: 11px; }
+.fam-toggle[aria-expanded="true"] .fam-toggle-arr { transform: rotate(180deg); }
+.fam-members { background: color-mix(in srgb, var(--fill) 45%, transparent); border-top: .5px solid var(--line); }
+.fam-members .row { padding: 8px 14px 8px 34px; min-height: 44px; }
+.fam-members .row + .row::before { left: 78px; }
+.fam-members .row.fam-match { background: color-mix(in srgb, var(--accent) 9%, transparent); }
 button.row:active, a.row:active { background: var(--fill); }
 .row-main { flex: 1; min-width: 0; }
 .row-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -253,6 +267,7 @@ button.dash-drill:active, .dash-tile.dash-drill:active { opacity:.65; }
         <input id="search" type="search" placeholder="Search" autocomplete="off">
       </label>
       <div class="bar" id="filterBar">
+        <div class="seg fam-view-seg" id="viewSeg" role="group" aria-label="View mode"><button type="button" class="on" data-view="families">Families</button><button type="button" data-view="all">All Members</button></div>
         <select class="pill" id="chapterFilter"></select>
         <select class="pill" id="sortSel">
           <option value="name_asc">Name</option>
@@ -1163,7 +1178,9 @@ const IC = {
 let profiles = [], parsed = [], photoTarget = null, toastT;
 const S = { work: "", filter: "all", chapter: "all", sort: "name_asc", search: "", limit: 60, view: null, tab: "dash",
   dashChapter: "all", dashAux: "all", drillMonth: null, drillRatingKey: null, drillRatingVal: null, drillAux: null, drill: null,
-  near: false, radius: "any", selectMode: false };
+  near: false, radius: "any", selectMode: false, groupByFamily: true };
+const FAM_OPEN = new Map();
+let famFilterSig = "";
 const M = { nm: false, aux: "Ansarullah", amila: false, sub: "", namaz: "", comm: "", fin: "", kids: [], photo: "", flag: "" };
 
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2600); }
@@ -1276,6 +1293,91 @@ function row(p) {
       <div class="row-sub">${esc([auxShort(p.auxiliary), p.role, S.chapter === "all" && S.sort !== "chapter" ? p.chapter : ""].filter(Boolean).join(" · "))}</div>${tags.join("")}</div>
     <div class="dots">${marks(p).map(r => `<i class="dot ${RCODE[r] || ""}"></i>`).join("")}</div>${sel ? '<span class="sel-check">✓</span>' : `<span class="chev">${IC.chev}</span>`}</button>`;
 }
+function rowTags(p) {
+  const tags = [];
+  const k = kids14(p); if (k.length) tags.push(`<span class="tag amber">Age 14 · ${esc(k[0].name.split(" ")[0])}</span>`);
+  const nr = needReasons(p).filter(x => x !== "Finances"); if (nr.length) tags.push(`<span class="tag red">Work on: ${esc(nr.join(", "))}</span>`);
+  if (p.nauMubai) tags.push(`<span class="tag gray">Nau Mubai</span>`);
+  if (hardship(p)) tags.push(`<span class="tag red">${p.financialStatus === "Urgent Hardship" ? "Urgent" : "Needs help"}</span>`);
+  if (p.flag) tags.push(`<span class="tag ${p.flag === "unverified" ? "gray" : "red"}">${esc(FLAG_LABEL[p.flag] || "Flagged")}</span>`);
+  const d = daysSince(p.lastContact); if (d !== null && d > 30) tags.push(`<span class="tag gray">${d}d since contact</span>`);
+  return tags.join("");
+}
+function famFilterSigNow() {
+  return [S.chapter, S.filter, S.work, S.search, S.near ? S.radius : "", S.drillMonth || "", S.drillRatingKey || "", S.drillRatingVal || "", S.drillAux || ""].join("|");
+}
+function isDirFiltered() {
+  return !!(S.search || S.chapter !== "all" || S.filter !== "all" || (S.near && S.radius !== "any") || S.drillMonth || S.drillRatingKey || (S.drillAux && S.drillAux !== "all"));
+}
+function famRoleTier(p) {
+  const r = (p.role || "").trim().toLowerCase();
+  if (r === "head" || r.startsWith("head")) return 0;
+  if (/^(wife|husband|spouse)\b/.test(r) && !isKid(p)) return 1;
+  if (!isKid(p) && !/^(son|daughter|child)\b/.test(r)) return 2;
+  return 3;
+}
+function famMemberTier(p) {
+  const r = (p.role || "").trim().toLowerCase();
+  if (/^(wife|husband|spouse)\b/.test(r)) return 0;
+  if (!isKid(p)) return 1;
+  return 2;
+}
+function buildFamilies(allProfiles) {
+  const map = new Map();
+  for (const p of allProfiles) {
+    const key = p.familyId ? "fam:" + p.familyId : "single:" + p.id;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(p);
+  }
+  const fams = [];
+  for (const [key, members] of map) {
+    let head = members[0], bestTier = famRoleTier(head);
+    for (let i = 1; i < members.length; i++) {
+      const t = famRoleTier(members[i]);
+      if (t < bestTier) { bestTier = t; head = members[i]; }
+    }
+    const others = members.filter(m => m.id !== head.id).sort((a, b) =>
+      famMemberTier(a) - famMemberTier(b) || (a.name || "").localeCompare(b.name || "")
+    );
+    const memberIds = new Set(members.map(m => m.id));
+    const kidNames = new Set(members.filter(isKid).map(k => (k.name || "").toLowerCase().trim()));
+    const unmigrated = [];
+    const seenUnmig = new Set();
+    for (const m of members) {
+      for (const c of m.children || []) {
+        if (!c || !c.name) continue;
+        if (c.pid && memberIds.has(c.pid)) continue;
+        const cname = c.name.toLowerCase().trim();
+        if (kidNames.has(cname) || seenUnmig.has(cname)) continue;
+        seenUnmig.add(cname);
+        unmigrated.push({ name: c.name.trim(), age: c.age, gender: c.gender, aux: c.aux || (c.gender === "Girl" ? "Nasirat" : "Atfal"), concern: c.concern || "", parentId: m.id });
+      }
+    }
+    fams.push({ key, head, others, unmigrated, members });
+  }
+  return fams;
+}
+function famSubRow(m, isMatch) {
+  const sel = S.selectMode && S.tab === "dir" && SEL.has(m.id);
+  const subParts = [m.role, auxShort(m.auxiliary)].filter(Boolean).join(" · ");
+  return `<button class="row${sel ? " sel" : ""}${isMatch ? " fam-match" : ""}" data-open="${m.id}">${avatar(m, 32)}<div class="row-main"><div class="row-title">${esc(m.name)}${m.isAmila ? '<span class="star">★</span>' : ""}</div>${subParts ? `<div class="row-sub">${esc(subParts)}</div>` : ""}${rowTags(m)}</div><div class="dots">${marks(m).map(r => `<i class="dot ${RCODE[r] || ""}"></i>`).join("")}</div>${sel ? '<span class="sel-check">✓</span>' : `<span class="chev">${IC.chev}</span>`}</button>`;
+}
+function famUnmigRow(c, headId, isMatch) {
+  const roleTxt = c.gender === "Girl" ? "Daughter" : c.gender === "Boy" ? "Son" : "Child";
+  const ageTxt = c.age !== "" && c.age != null ? c.age + " yrs" : "";
+  const subParts = [roleTxt, c.aux, ageTxt].filter(Boolean).join(" · ");
+  return `<button class="row${isMatch ? " fam-match" : ""}" data-open="${c.parentId || headId}">${avatar({ name: c.name }, 32)}<div class="row-main"><div class="row-title">${esc(c.name)}</div><div class="row-sub">${esc(subParts)}</div>${c.concern ? `<span class="tag gray">${esc(c.concern)}</span>` : ""}</div><span class="chev">${IC.chev}</span></button>`;
+}
+function famRowHtml(fam, matchedIds, isFiltered) {
+  const count = fam.others.length + fam.unmigrated.length;
+  if (!count) return row(fam.head);
+  const unmigMatch = isFiltered && S.search && fam.unmigrated.some(c => (c.name + " " + c.concern).toLowerCase().includes(S.search));
+  const hasMatchedSub = fam.others.some(m => matchedIds.has(m.id)) || !matchedIds.has(fam.head.id) || unmigMatch;
+  const autoExpand = isFiltered && hasMatchedSub;
+  const open = FAM_OPEN.has(fam.key) ? FAM_OPEN.get(fam.key) : autoExpand;
+  const subHtml = open ? `<div class="fam-members">${fam.others.map(m => famSubRow(m, isFiltered && matchedIds.has(m.id))).join("") + fam.unmigrated.map(c => famUnmigRow(c, fam.head.id, isFiltered && S.search && (c.name + " " + c.concern).toLowerCase().includes(S.search))).join("")}</div>` : "";
+  return `<div class="fam-row">${row(fam.head)}<button type="button" class="fam-toggle" data-fam-toggle="${esc(fam.key)}" aria-expanded="${open}">+${count} <span class="fam-toggle-arr">▾</span></button></div>${subHtml}`;
+}
 // ---------- Select & route in Maps ----------
 const SEL = new Set();
 let ROUTE = { sig: "", addrs: [], idx: 0 };
@@ -1329,6 +1431,7 @@ function syncFilterUI() {
   const ss = $("sortSel"); if (ss) ss.value = S.sort;
   const rs = $("radiusSel"); if (rs) rs.value = S.radius;
   const nb = $("nearBtn"); if (nb) nb.classList.toggle("on", S.near);
+  document.querySelectorAll("#viewSeg button").forEach(b => b.classList.toggle("on", (b.dataset.view === "families") === S.groupByFamily));
   updateSelectBar();
 }
 const DRILL_LABEL = { all: "All members", contacted30: "Contacted in last 30 days", never: "Never contacted", inshallah: "Work on", hardship: "Needs help", nm: "Nau Mubai", surveyed: "Atfal / Nasirat surveyed", flagged: "Flagged", unrated: "Not rated", stale30: "Not contacted in 30 days", amila: "Amila" };
@@ -1375,15 +1478,31 @@ function render() {
       <button class="btn" data-go="import">Import members</button><div style="height:10px"></div><button class="btn ghost" data-go="add">Add a person</button></div>`;
     return;
   }
-  const list = profiles.filter(matches).sort(SORTS[S.sort]);
-  const shown = list.slice(0, S.limit);
-  const groups = new Map();
-  for (const p of shown) { const k = S.sort === "chapter" ? (p.chapter || "No halqa") : ""; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); }
+  const sigNow = famFilterSigNow();
+  if (sigNow !== famFilterSig) { FAM_OPEN.clear(); famFilterSig = sigNow; }
   const banner = S.drill ? `<div class="drill-banner"><b>Showing: ${esc(S.drill)}</b><button data-clear-drill>✕ Clear</button></div>` : "";
-  let html = banner + `<div class="sec-h">${list.length.toLocaleString()} ${list.length === 1 ? "person" : "people"}</div>`;
-  for (const [h, ps] of groups) html += `${h ? `<div class="sec-h">${esc(h)}</div>` : ""}<div class="group list">${ps.map(row).join("")}</div>`;
-  if (list.length > S.limit) html += `<button class="more-btn" data-more>Show more (${(list.length - S.limit).toLocaleString()})</button>`;
-  if (!list.length) html = banner + `<div class="empty"><h3>No matches</h3><p>Try a different search or filter.</p></div>`;
+  if (!S.groupByFamily) {
+    const list = profiles.filter(matches).sort(SORTS[S.sort]);
+    const shown = list.slice(0, S.limit);
+    const groups = new Map();
+    for (const p of shown) { const k = S.sort === "chapter" ? (p.chapter || "No halqa") : ""; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); }
+    let html = banner + `<div class="sec-h">${list.length.toLocaleString()} ${list.length === 1 ? "person" : "people"}</div>`;
+    for (const [h, ps] of groups) html += `${h ? `<div class="sec-h">${esc(h)}</div>` : ""}<div class="group list">${ps.map(row).join("")}</div>`;
+    if (list.length > S.limit) html += `<button class="more-btn" data-more>Show more (${(list.length - S.limit).toLocaleString()})</button>`;
+    if (!list.length) html = banner + `<div class="empty"><h3>No matches</h3><p>Try a different search or filter.</p></div>`;
+    $("list").innerHTML = html;
+    return;
+  }
+  const matchedSet = new Set(profiles.filter(matches).map(p => p.id));
+  const fams = buildFamilies(profiles).filter(f => f.members.some(m => matchedSet.has(m.id))).sort((a, b) => SORTS[S.sort](a.head, b.head));
+  const shown = fams.slice(0, S.limit);
+  const groups = new Map();
+  for (const f of shown) { const k = S.sort === "chapter" ? (f.head.chapter || "No halqa") : ""; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(f); }
+  const isFiltered = isDirFiltered();
+  let html = banner + `<div class="sec-h">${fams.length.toLocaleString()} ${fams.length === 1 ? "family" : "families"} · ${matchedSet.size.toLocaleString()} ${matchedSet.size === 1 ? "member" : "members"}</div>`;
+  for (const [h, fs] of groups) html += `${h ? `<div class="sec-h">${esc(h)}</div>` : ""}<div class="group list">${fs.map(f => famRowHtml(f, matchedSet, isFiltered)).join("")}</div>`;
+  if (fams.length > S.limit) html += `<button class="more-btn" data-more>Show more (${(fams.length - S.limit).toLocaleString()})</button>`;
+  if (!fams.length) html = banner + `<div class="empty"><h3>No matches</h3><p>Try a different search or filter.</p></div>`;
   $("list").innerHTML = html;
 }
 
@@ -2035,6 +2154,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let st; $("search").addEventListener("input", e => { clearTimeout(st); st = setTimeout(() => { S.search = e.target.value.toLowerCase().trim(); S.limit = 60; clearDrillSpecific(); if (["contacted30", "never", "surveyed"].includes(S.filter)) S.filter = "all"; render(); }, 120); });
   $("chapterFilter").onchange = e => { S.chapter = e.target.value; S.limit = 60; clearDrillSpecific(); render(); };
   $("sortSel").onchange = e => { S.sort = e.target.value; S.limit = 60; render(); };
+  $("viewSeg").addEventListener("click", e => { const b = e.target.closest("button[data-view]"); if (!b) return; const next = b.dataset.view === "families"; if (S.groupByFamily === next) return; S.groupByFamily = next; S.limit = 60; syncFilterUI(); render(); });
   $("nearBtn").onclick = () => {
     if (S.near) { S.near = false; if (S.sort === "nearest") S.sort = "name_asc"; $("nearBtn").textContent = "Near me"; syncFilterUI(); render(); return; } // turning Near-me off only drops the filter/sort — the location and distances stay, so the distance column does not vanish
     if (!navigator.geolocation) { toast("Location is not available on this device"); return; }
@@ -2099,6 +2219,7 @@ document.addEventListener("DOMContentLoaded", () => {
     document.querySelectorAll("#workChips .pill").forEach(x => x.classList.toggle("on", x === c)); S.work = c.dataset.w; S.limit = 60; clearDrillSpecific(); render(); });
 
   document.addEventListener("click", e => {
+    const ft = e.target.closest("[data-fam-toggle]"); if (ft) { const key = ft.dataset.famToggle; FAM_OPEN.set(key, ft.getAttribute("aria-expanded") !== "true"); render(); return; }
     if (e.target.closest("[data-clear-drill]")) { clearDrill(); return; }
     const o = e.target.closest("[data-open]"); if (o) { if (S.selectMode && S.tab === "dir") { const id = o.dataset.open; SEL.has(id) ? SEL.delete(id) : SEL.add(id); updateSelectBar(); render(); return; } openView(o.dataset.open); return; }
     if (e.target.closest("[data-more]")) { S.limit += 100; render(); return; }
